@@ -16,3 +16,5 @@ CREATE TABLE IF NOT EXISTS tags (
 
 CREATE INDEX IF NOT EXISTS tags_vector_cosine_idx
     ON tags USING hnsw (vector vector_cosine_ops);
+
+CREATE INDEX IF NOT EXISTS videos_owner_idx ON videos ((metadata->>'owner_hash'), hash);

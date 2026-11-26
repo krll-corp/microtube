@@ -174,12 +174,13 @@ def serve(name):
         response = await call_next(request)
         if name == "video":
             await media.commit.aio()
-        if response.status_code < 400 and (request.method == "POST" or request.url.path == "/feed"):
-            if name == "upload" and (request.url.path != "/upload" or response.status_code != 200):
+        if response.status_code < 400 and (request.method in ("POST", "DELETE") or request.url.path == "/feed"):
+            video_write = request.url.path.startswith("/videos/")
+            if name == "upload" and not video_write and (request.url.path != "/upload" or response.status_code != 200):
                 return response
             database = "users" if name == "auth" else "videos"
             await Database(name=database).flush.remote.aio()
-            if name == "upload":
+            if name == "upload" and request.method == "POST":
                 await backend_indexing.spawn.aio()
         return response
 
@@ -323,11 +324,11 @@ def frontend():
                               if key.lower() not in headers_to_skip and not key.lower().startswith(b"modal-")]
         return result
 
-    @web.api_route("/api/{service}/{path:path}", methods=["GET", "HEAD", "POST"])
+    @web.api_route("/api/{service}/{path:path}", methods=["GET", "HEAD", "POST", "DELETE"])
     async def api(request: Request, service: str, path: str):
         if service not in ("auth", "upload", "video"):
             raise HTTPException(404)
-        if service == "auth" and path not in ("register", "login", "logout", "me"):
+        if service == "auth" and path not in ("register", "login", "logout", "me", "channel", "channels"):
             raise HTTPException(404)
         return await proxy(request, "backend-" + service, ("/auth/" if service == "auth" else "/") + path)
 

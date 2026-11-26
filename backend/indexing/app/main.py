@@ -69,12 +69,12 @@ def run(video):
                 with connection.cursor() as cursor:
                     cursor.execute(
                         "UPDATE videos SET vector = %s::vector, "
-                        "indexed = TRUE, processing_now = FALSE "
+                        "indexed = COALESCE(metadata->'tag_ids' = %s, FALSE), processing_now = FALSE "
                         "WHERE hash = %s",
-                        (Json(vector), video_id),
+                        (Json(vector), Json(tag_ids), video_id),
                     )
                     if cursor.rowcount != 1:
-                        raise LookupError(f"Video {video_id} disappeared during indexing")
+                        return None
         except Exception:
             with connection:
                 with connection.cursor() as cursor:

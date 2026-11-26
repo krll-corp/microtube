@@ -3,10 +3,11 @@ import secrets
 import time
 from contextlib import closing
 from threading import Lock, Thread
+from uuid import UUID
 
 import psycopg2
 import uvicorn
-from fastapi import Depends, FastAPI, Form, HTTPException, Response
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from microtube_auth import COOKIE_NAME, bearer, check_origin, user_token
 from microtube_services import database_options
@@ -23,11 +24,28 @@ if os.getenv("MICROTUBE_MODAL_APP"):
 token_lock = Lock()
 app = FastAPI(dependencies=[Depends(check_origin)])
 internal = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+HANDLE = r"^@?[A-Za-z0-9_]{3,40}$"
+PROFILE_COLUMNS = "channel_id::text, handle, display_name, bio"
 
 
 class Credentials(BaseModel):
     login_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     password_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class Registration(Credentials):
+    handle: str | None = Field(default=None, pattern=HANDLE)
+
+
+class Profile(BaseModel):
+    handle: str = Field(pattern=HANDLE)
+    name: str = Field(default="", max_length=80)
+    description: str = Field(default="", max_length=500)
+
+
+def profile(row):
+    id, handle, name, description = row
+    return {"id": id, "handle": handle, "name": name or handle, "description": description}
 
 
 def connect():
@@ -71,16 +89,19 @@ def health():
 
 
 @app.post("/auth/register", status_code=201)
-def register(response: Response, data: Credentials = Form()):
+def register(response: Response, data: Registration = Form()):
+    handle = (data.handle or "user_" + secrets.token_hex(8)).removeprefix("@").lower()
     try:
         with closing(connect()) as connection:
             with connection:
                 with connection.cursor() as cursor:
                     cursor.execute(
-                        "INSERT INTO users (login_hash, password_hash) VALUES (%s, %s)",
-                        (data.login_hash, data.password_hash),
+                        "INSERT INTO users (login_hash, password_hash, handle) VALUES (%s, %s, %s)",
+                        (data.login_hash, data.password_hash, handle),
                     )
     except psycopg2.errors.UniqueViolation as error:
+        if error.diag.constraint_name == "users_handle_idx":
+            raise HTTPException(409, "This channel handle is already taken.") from error
         raise HTTPException(409, "Username already exists") from error
     return start_session(data.login_hash, response)
 
@@ -104,6 +125,44 @@ def me(token=Depends(user_token)):
     if login_hash is None:
         raise HTTPException(401, "not logged in", headers={"WWW-Authenticate": "Bearer"})
     return {"login_hash": login_hash}
+
+
+@app.get("/auth/channels")
+def search_channels(q: str = Query(pattern=r"^@?[A-Za-z0-9_]{1,40}$")):
+    with closing(connect()) as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"SELECT {PROFILE_COLUMNS} FROM users WHERE starts_with(handle, %s) ORDER BY handle LIMIT 24",
+            (q.removeprefix("@").lower(),),
+        )
+        return [profile(row) for row in cursor.fetchall()]
+
+
+@app.post("/auth/channel")
+def edit_channel(data: Profile = Form(), token=Depends(user_token)):
+    login_hash = me(token)["login_hash"]
+    try:
+        with closing(connect()) as connection, connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"UPDATE users SET handle = %s, display_name = %s, bio = %s "
+                f"WHERE login_hash = %s RETURNING {PROFILE_COLUMNS}",
+                (data.handle.removeprefix("@").lower(), data.name.strip(), data.description.strip(), login_hash),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise HTTPException(404, "Channel not found")
+            return profile(row)
+    except psycopg2.errors.UniqueViolation as error:
+        raise HTTPException(409, "This channel handle is already taken.") from error
+
+
+@internal.get("/channels")
+def profiles(id: UUID | None = None, owner: list[str] = Query(default=[])):
+    with closing(connect()) as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"SELECT login_hash, {PROFILE_COLUMNS} FROM users WHERE channel_id = %s OR login_hash = ANY(%s)",
+            (str(id) if id else None, owner),
+        )
+        return {row[0]: profile(row[1:]) for row in cursor.fetchall()}
 
 
 @app.post("/auth/logout")
