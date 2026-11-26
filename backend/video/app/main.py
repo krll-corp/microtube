@@ -6,11 +6,13 @@ from email.utils import formatdate
 from hashlib import sha256
 from secrets import token_hex
 from threading import Lock
+from typing import Literal
+from uuid import UUID
 
 import psycopg2
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from microtube_auth import require_user, user_token
+from microtube_auth import channel_profiles, require_user, user_token
 from microtube_storage import PLAYBACK_HEIGHTS, find_video, open_video, playback_path
 from feed import pool_page, random_page, refresh_pool
 from thumbnail import read_thumbnail
@@ -137,12 +139,44 @@ def feed(
     )
 
 
+@app.get("/channel")
+def channel(
+    id: UUID | Literal["me"],
+    after: str = Query(default="", pattern=r"^(?:[A-Za-z0-9_-]{8})?$"),
+    token=Depends(user_token),
+):
+    viewer = None
+    if token is not None or id == "me":
+        try:
+            viewer = require_user(token)
+        except HTTPException as error:
+            if id == "me" or error.status_code not in (401, 503):
+                raise
+    profiles = channel_profiles([viewer]) if id == "me" else channel_profiles(id=id)
+    if not profiles:
+        raise HTTPException(404, "Channel not found")
+    owner, profile = next(iter(profiles.items()))
+    with closing(connect()) as connection, connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT jsonb_build_object('id', hash, 'title', metadata->>'title', "
+            "'duration_seconds', metadata->'duration_seconds', 'thumbnail_version', metadata->>'thumbnail_version') "
+            "FROM videos WHERE metadata->>'owner_hash' = %s AND hash > %s ORDER BY hash LIMIT 25",
+            (owner, after),
+        )
+        rows = cursor.fetchall()
+    return JSONResponse(
+        {"channel": profile, "is_owner": viewer == owner, "items": [row[0] for row in rows[:24]],
+         "next": {"after": rows[23][0]["id"]} if len(rows) > 24 else None},
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
 @app.get("/metadata")
 def metadata(request: Request, id: str = Query(pattern=r"^[A-Za-z0-9_-]{8}$")):
     with closing(connect()) as connection:
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT metadata->>'title', metadata->>'description', metadata->'duration_seconds', "
+                "SELECT metadata->>'title', metadata->>'description', metadata->'duration_seconds', metadata->>'owner_hash', "
                 "COALESCE((SELECT jsonb_agg(tags.tag ORDER BY ids.position) "
                 "FROM jsonb_array_elements_text(videos.metadata->'tag_ids') "
                 "WITH ORDINALITY AS ids(value, position) "
@@ -153,10 +187,11 @@ def metadata(request: Request, id: str = Query(pattern=r"^[A-Za-z0-9_-]{8}$")):
             row = cursor.fetchone()
     if row is None:
         raise HTTPException(404, "Video not found", headers={"Cache-Control": "no-store"})
-    title, description, duration_seconds, tags = row
+    title, description, duration_seconds, owner, tags = row
     details = {
         "id": id, "title": title, "description": description,
         "duration_seconds": duration_seconds, "tags": tags,
+        "channel": channel_profiles([owner], optional=True).get(owner),
     }
     path = playback_path(id)
     if (path / "master.m3u8").is_file():

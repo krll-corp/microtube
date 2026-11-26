@@ -2,6 +2,7 @@ import logging
 import os
 import shutil
 import subprocess
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -53,24 +54,24 @@ def encode_playback(source, target, heights, audio):
         raise RuntimeError("Missing HLS master playlist")
 
 
-def prepare_playback(id):
+def prepare_playback(id, connect):
     try:
         with playback_lock:
-            build_playback(id)
+            build_playback(id, connect)
     except Exception:
         logging.exception("Could not prepare playback for %s", id)
         if os.getenv("MICROTUBE_MODAL_APP"):
             raise
 
 
-def build_playback(id):
+def build_playback(id, connect):
     reload_media()
     destination = playback_path(id)
     if (destination / "master.m3u8").is_file():
         return
     source = find_video(id)
     if source is None:
-        raise FileNotFoundError(id)
+        return
     with open_video(source) as video, av.open(video, mode="r") as container:
         stream = video_stream(container)
         if stream is None:
@@ -90,10 +91,15 @@ def build_playback(id):
         target = Path(directory) / "playback"
         target.mkdir()
         encode_playback(source, target, heights, audio)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            target.rename(destination)
-        except OSError:
-            if not (destination / "master.m3u8").is_file():
-                raise
-        commit_media()
+        with closing(connect()) as connection, connection, connection.cursor() as cursor:
+            # A pending encode can finish after its owner has removed the video.
+            cursor.execute("SELECT 1 FROM videos WHERE hash = %s FOR KEY SHARE", (id,))
+            if not cursor.fetchone():
+                return
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                target.rename(destination)
+            except OSError:
+                if not (destination / "master.m3u8").is_file():
+                    raise
+            commit_media()
