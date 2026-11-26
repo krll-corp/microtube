@@ -6,7 +6,7 @@ import psycopg2
 import requests
 from fastapi import Depends, FastAPI, HTTPException, Query
 from psycopg2.extras import RealDictCursor
-from microtube_auth import require_user
+from microtube_auth import channel_profiles, require_user
 from microtube_embeddings import get_embedding
 from microtube_services import database_options
 
@@ -40,4 +40,8 @@ def run(req: str = Query(min_length=1, pattern=r"\S"), limit: int = Query(defaul
     with closing(connect()) as connection:
         with connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute(SEARCH_SQL, (str(embedding), limit))
-            return cursor.fetchall()
+            rows = cursor.fetchall()
+    profiles = channel_profiles((row["owner_hash"] for row in rows), optional=True)
+    for row in rows:
+        row["channel"] = profiles.get(row.pop("owner_hash"))
+    return rows
