@@ -13,7 +13,7 @@ from threading import Lock
 from typing import Annotated, Literal
 import av
 import psycopg2
-from fastapi import BackgroundTasks, Depends, FastAPI, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, Form, Header, HTTPException, Path as PathParam, Query, Request, UploadFile
 from fastapi.concurrency import contextmanager_in_threadpool
 from fastapi.responses import JSONResponse
 from psycopg2.extras import Json
@@ -21,10 +21,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 from microtube_auth import require_user, user_token
 from microtube_media import encode_thumbnail, first_video_frame, video_duration_seconds, video_stream
-from microtube_storage import VIDEO_STORAGE_DIR, find_video, save_thumbnail, save_video, thumbnail_path, video_path
+from microtube_storage import VIDEO_STORAGE_DIR, find_video, playback_path, save_thumbnail, save_video, thumbnail_path, video_path
 from microtube_tags import get_tag_ids
 from microtube_services import commit_media, database_options, reload_media
-from playback import prepare_playback
+from playback import prepare_playback as render_playback
 from transcode import inspect_upload, transcode_video
 
 app = FastAPI()
@@ -34,6 +34,7 @@ VIDEO_RANGES = "video.ranges.json"
 # A Modal Volume can reload only while this container has no open files on it.
 volume_lock = Lock() if os.getenv("MICROTUBE_MODAL_APP") else nullcontext()
 UploadKey = Annotated[str, Header(pattern=r"^[a-f0-9]{32}$")]
+VideoID = Annotated[str, PathParam(pattern=r"^[A-Za-z0-9_-]{8}$")]
 
 def remux_mp4(container, target):
     video = video_stream(container)
@@ -109,6 +110,10 @@ def connect():
         password=os.environ["POSTGRES_PASSWORD"], **database_options("videos"),
         connect_timeout=5,
     )
+
+
+def prepare_playback(id):
+    render_playback(id, connect)
 
 
 def previous_upload(cursor, owner_hash, key, *, lock=True):
@@ -551,6 +556,64 @@ def store_upload(file, thumbnail, owner_hash, title, description, tags, idempote
             preview_path.unlink(missing_ok=True)
 
     return upload_response(metadata, tag_names)
+
+
+@app.post("/videos/{id}")
+def edit_video(
+    id: VideoID, title: str = Form(...), description: str = Form(""), tags: str = Form(""),
+    thumbnail: UploadFile | None = None, owner_hash: str = Depends(require_user),
+):
+    title = title.strip()
+    if not title:
+        raise HTTPException(422, "Enter a video title.")
+    with volume_lock, ExitStack() as restore:
+        with closing(connect()) as connection, connection, connection.cursor() as cursor:
+            cursor.execute("SELECT 1 FROM videos WHERE hash = %s AND metadata->>'owner_hash' = %s FOR UPDATE",
+                           (id, owner_hash))
+            if not cursor.fetchone():
+                raise HTTPException(404, "Video not found")
+            tag_ids = get_tag_ids(cursor, tags.split())
+            changes = dict(title=title, description=description, tag_ids=tag_ids)
+            if thumbnail and thumbnail.filename:
+                jpeg = uploaded_thumbnail(thumbnail)
+                reload_media()
+                path = thumbnail_path(id)
+                restore.callback(commit_media)
+                if path.is_file():
+                    restore.callback(save_thumbnail, id, path.read_bytes())
+                else:
+                    restore.callback(path.unlink, missing_ok=True)
+                save_thumbnail(id, jpeg)
+                commit_media()
+                changes["thumbnail_version"] = str(time.time_ns())
+            cursor.execute(
+                "UPDATE videos SET metadata = metadata || %s, indexed = indexed AND NOT EXISTS "
+                "(SELECT 1 FROM tags WHERE tag_id = ANY(%s) AND vector IS NULL) WHERE hash = %s",
+                (Json(changes), tag_ids, id),
+            )
+        restore.pop_all()
+    return {"id": id}
+
+
+@app.delete("/videos/{id}", status_code=204)
+def delete_video(id: VideoID, owner_hash: str = Depends(require_user)):
+    with volume_lock, ExitStack() as cleanup, ExitStack() as restore:
+        with closing(connect()) as connection, connection, connection.cursor() as cursor:
+            cursor.execute("DELETE FROM videos WHERE hash = %s AND metadata->>'owner_hash' = %s", (id, owner_hash))
+            if not cursor.rowcount:
+                raise HTTPException(404, "Video not found")
+            reload_media()
+            trash = Path(cleanup.enter_context(TemporaryDirectory(prefix=".deleted-", dir=VIDEO_STORAGE_DIR)))
+            restore.callback(commit_media)
+            for index, path in enumerate((find_video(id), thumbnail_path(id), playback_path(id))):
+                if path is not None and path.exists():
+                    saved = trash / str(index)
+                    path.rename(saved)
+                    restore.callback(saved.rename, path)
+            commit_media()
+        restore.pop_all()
+        cleanup.close()
+        commit_media()
 
 
 def upload_response(metadata, tag_names):
