@@ -26,6 +26,7 @@ WITH query AS (
     ORDER BY score DESC, hash
     LIMIT %s
 )
-SELECT ranked.hash AS id, videos.metadata, ranked.score, ranked.video_score, ranked.tag_score
+SELECT ranked.hash AS id, videos.metadata - ARRAY['owner_hash', 'upload_key'] AS metadata,
+    videos.metadata->>'owner_hash' AS owner_hash, ranked.score, ranked.video_score, ranked.tag_score
 FROM ranked JOIN videos USING (hash)
 ORDER BY ranked.score DESC, ranked.hash;

@@ -187,9 +187,10 @@ class VisualTests(unittest.IsolatedAsyncioTestCase):
         async def fill_form():
             await username.fill("fixture-visual-user")
             await password.fill("fixture-visual-password")
+            await self.page.get_by_label("Channel handle").fill("@fixture_visual_user")
 
         await self.step("Prepare a new account", [
-            ("Fill the Username and Password fields", fill_form),
+            ("Fill Username, Password and Channel handle", fill_form),
             ("Open Home", self.link("Home").click),
         ], lambda: expect(username).to_have_value("fixture-visual-user"))
 
