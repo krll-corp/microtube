@@ -56,6 +56,10 @@
                     >
                 </div>
 
+                <div class="field">
+                    <label for="handle">Channel handle</label>
+                    <input id="handle" placeholder="@your_channel" maxlength="41">
+                </div>
                 <div class="button-row">
                     <button
                         class="button button-primary"
@@ -140,7 +144,8 @@
                         409: "This username is already taken.",
                         422: "Check your username and password."
                     };
-                    const error = new Error(errors[response.status] || "Authentication service unavailable. Please try again.");
+                    const conflict = response.status === 409 ? await response.json().catch(() => ({})) : {};
+                    const error = new Error(conflict.detail || errors[response.status] || "Authentication service unavailable. Please try again.");
                     error.status = response.status;
                     throw error;
                 }
@@ -157,6 +162,11 @@
             event.preventDefault();
             if (busy) return;
             const action = event.submitter?.value || "login";
+            const handle = document.getElementById("handle").value.trim();
+            if (action === "register" && !/^@?[a-z0-9_]{3,40}$/i.test(handle)) {
+                showMessage("Choose a channel handle with 3–40 letters, numbers or underscores.", true);
+                return;
+            }
 
             if (!globalThis.crypto?.subtle) {
                 showMessage("Sign in requires HTTPS or localhost.", true);
@@ -171,6 +181,7 @@
                     login_hash: await hash(document.getElementById("login").value),
                     password_hash: await hash(document.getElementById("password").value)
                 });
+                if (action === "register") body.set("handle", handle);
                 await request(action, {method: "POST", body});
                 created = action === "register";
                 try {
