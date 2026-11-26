@@ -1,5 +1,5 @@
 import json
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request as URLRequest, urlopen
 
 from fastapi import Depends, HTTPException, Request
@@ -29,18 +29,36 @@ def user_token(request: Request, authorization=Depends(bearer)):
     return token
 
 
+def auth_json(path, headers=None, *, timeout=3):
+    request = URLRequest(
+        service_url("backend-auth", "http://backend-auth:3034") + path,
+        headers={**(headers or {}), **service_headers()},
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            return json.load(response)
+    except (OSError, ValueError) as error:
+        raise HTTPException(503, "Authentication service unavailable") from error
+
+
+def channel_profiles(owners=(), id=None, *, optional=False):
+    query = {"owner": sorted({owner for owner in owners if owner})}
+    if id is not None:
+        query["id"] = str(id)
+    elif not query["owner"]:
+        return {}
+    try:
+        return auth_json("/channels?" + urlencode(query, doseq=True), timeout=3 if optional else 15)
+    except HTTPException:
+        if optional:
+            return {}
+        raise
+
+
 def require_user(token=Depends(user_token)):
     if token is None:
         raise HTTPException(401, "not logged in", headers={"WWW-Authenticate": "Bearer"})
-    request = URLRequest(
-        service_url("backend-auth", "http://backend-auth:3034") + "/user",
-        headers={"Authorization": f"Bearer {token}", **service_headers()},
-    )
-    try:
-        with urlopen(request, timeout=3) as response:
-            login_hash = json.load(response)
-    except (OSError, ValueError) as error:
-        raise HTTPException(503, "Authentication service unavailable") from error
+    login_hash = auth_json("/user", {"Authorization": f"Bearer {token}"})
     if not isinstance(login_hash, str) or len(login_hash) != 64:
         raise HTTPException(401, "not logged in", headers={"WWW-Authenticate": "Bearer"})
     return login_hash
