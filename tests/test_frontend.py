@@ -48,6 +48,7 @@ class BrowserTests(unittest.TestCase):
         username = "browser-" + uuid4().hex
         self.page.get_by_label("Username").fill(username)
         self.page.get_by_label("Password").fill("fixture-password")
+        self.page.get_by_label("Channel handle").fill("browser_" + uuid4().hex)
         with self.page.expect_response(auth + "/api/auth/register") as registered:
             self.page.get_by_role("button", name="Register").click()
         self.assertEqual(registered.value.status, 201)
