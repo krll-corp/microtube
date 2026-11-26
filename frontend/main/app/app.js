@@ -3,9 +3,10 @@
     const searchForm = document.getElementById("search-form");
     const searchInput = document.getElementById("global-search");
     const uploadLink = document.getElementById("upload-link");
+    const accountLink = document.getElementById("account-link");
     const serviceUrl = port => window.MICROTUBE_URLS?.[port] || `${location.protocol}//${location.hostname}:${port}/`;
     uploadLink.href = serviceUrl(8082);
-    document.getElementById("account-link").href = serviceUrl(8083);
+    accountLink.href = serviceUrl(8083);
     document.getElementById("status-link").href = serviceUrl(8081);
 
     const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => ({
@@ -18,9 +19,13 @@
 
     window.addEventListener("pageshow", async () => {
         uploadLink.hidden = true;
+        accountLink.href = serviceUrl(8083);
         try {
             const response = await fetch("/api/auth/me", {cache: "no-store"});
-            if (response.ok) uploadLink.hidden = !(await response.json()).login_hash;
+            if (response.ok && (await response.json()).login_hash) {
+                uploadLink.hidden = false;
+                accountLink.href = "/?channel=me";
+            }
         } catch {}
     });
 
@@ -35,22 +40,33 @@
 
     function card(video) {
         const id = encodeURIComponent(video.id);
+        const revision = video.thumbnail_version ? "&v=" + encodeURIComponent(video.thumbnail_version) : "";
         const duration = formatDuration(video.duration_seconds);
         const stamp = duration
             ? `<time class="duration" datetime="PT${Math.floor(video.duration_seconds)}S">${duration}</time>`
             : '<span class="duration" aria-label="Duration unavailable">--:--</span>';
         return `<a class="video-card" href="/?video=${id}">
             <div class="thumbnail">
-                <img src="/api/video/thumbnail?id=${id}" alt="" loading="lazy" decoding="async">
+                <img src="/api/video/thumbnail?id=${id}${revision}" alt="" loading="lazy" decoding="async">
                 <span hidden>Preview unavailable</span>
                 ${stamp}</div>
             <h3>${escapeHtml(video.title || "Video on MicroTube")}</h3></a>`;
     }
 
+    function channelLink(channel) {
+        return channel ? `<a href="/?channel=${encodeURIComponent(channel.id)}">${escapeHtml(channel.name)}</a>` : "";
+    }
+
     async function loadSearch(query, grid, status, version) {
+        const channels = query.startsWith("@");
+        if (channels && !/^@[a-z0-9_]{1,40}$/i.test(query)) {
+            status.textContent = "Enter a channel handle.";
+            return;
+        }
         try {
-            const params = new URLSearchParams({req: query});
-            const response = await fetch(`/api/search?${params}`);
+            const params = new URLSearchParams(channels ? {q: query} : {req: query});
+            const endpoint = channels ? "/api/auth/channels" : "/api/search";
+            const response = await fetch(`${endpoint}?${params}`);
             if (version !== navigation) return;
             if (response.status === 401) {
                 const signIn = document.createElement("a");
@@ -62,14 +78,16 @@
             if (!response.ok) throw new Error();
             const results = await response.json();
             if (version !== navigation) return;
-            grid.innerHTML = results.map(({id, metadata}) => card({
-                id, title: metadata?.title, duration_seconds: metadata?.duration_seconds,
-            })).join("");
-            status.textContent = results.length ? "" : "No matching videos.";
+            grid.innerHTML = channels
+                ? results.map(channel => `<article><h2>${channelLink(channel)}</h2>
+                    <p>@${escapeHtml(channel.handle)}</p></article>`).join("")
+                : results.map(({id, metadata, channel}) =>
+                    `<article>${card({...metadata, id})}${channelLink(channel)}</article>`).join("");
+            status.textContent = results.length ? "" : channels ? "No matching channels." : "No matching videos.";
             status.hidden = results.length > 0;
         } catch {
             if (version !== navigation) return;
-            status.textContent = "Could not search videos. Try again.";
+            status.textContent = "Could not search. Try again.";
             status.setAttribute("role", "alert");
         }
     }
@@ -89,6 +107,10 @@
             loadSearch(query, grid, status, version);
             return;
         }
+        loadGrid(grid, status, version, "/api/video/feed");
+    }
+
+    function loadGrid(grid, status, version, endpoint, draw = card, first = null, empty = "No videos yet") {
         let cursor = {};
         let loading = false;
         let finished = false;
@@ -104,16 +126,16 @@
             observer.unobserve(status);
             status.textContent = "Loading videos...";
             try {
-                const target = new URLSearchParams({limit: "24", ...cursor});
-                const response = await fetch(`/api/video/feed?${target}`);
-                if (!response.ok) throw new Error();
-                const page = await response.json();
+                const target = new URL(endpoint, location.origin);
+                Object.entries(cursor).forEach(([key, value]) => target.searchParams.set(key, value));
+                const page = first || await api(target);
+                first = null;
                 if (version !== navigation) return;
-                grid.insertAdjacentHTML("beforeend", page.items.map(card).join(""));
+                grid.insertAdjacentHTML("beforeend", page.items.map(draw).join(""));
                 visible += page.items.length;
                 cursor = page.next;
                 finished = cursor === null;
-                status.textContent = finished && visible === 0 ? "No videos yet" : "";
+                status.innerHTML = finished && visible === 0 ? empty : "";
                 status.hidden = finished && visible > 0;
             } catch {
                 if (version !== navigation) return;
@@ -127,6 +149,109 @@
         }
 
         loadNext();
+    }
+
+    async function api(url, options) {
+        const response = await fetch(url, options);
+        if (!response.ok) {
+            const {detail} = await response.json().catch(() => ({}));
+            throw Object.assign(new Error(typeof detail === "string" ? detail : "Request failed. Try again."),
+                                {status: response.status});
+        }
+        return response.status === 204 ? null : response.json();
+    }
+
+    function editDialog(title, fields, endpoint) {
+        const dialog = document.createElement("dialog");
+        dialog.innerHTML = `<form><h2>${title}</h2>${fields}<p role="alert" hidden></p>
+            <button type="submit">Save</button> <button type="button">Cancel</button></form>`;
+        const form = dialog.querySelector("form");
+        form.querySelector('[type="button"]').onclick = () => dialog.close();
+        form.onsubmit = async event => {
+            event.preventDefault();
+            const save = form.querySelector('[type="submit"]');
+            save.disabled = true;
+            try {
+                await api(endpoint, {method: "POST", body: new FormData(form)});
+                dialog.close();
+                route();
+            } catch (error) {
+                const message = form.querySelector('[role="alert"]');
+                message.textContent = error.message;
+                message.hidden = false;
+            } finally {
+                save.disabled = false;
+            }
+        };
+        dialog.onclose = () => dialog.remove();
+        app.append(dialog);
+        dialog.showModal();
+    }
+
+    async function renderChannel(id, version) {
+        app.innerHTML = '<p class="notice" role="status">Loading channel...</p>';
+        let page;
+        try {
+            page = await api("/api/video/channel?id=" + encodeURIComponent(id));
+        } catch (error) {
+            if (version !== navigation) return;
+            if (error.status === 401) location.assign(serviceUrl(8083));
+            else app.querySelector("p").textContent = error.message;
+            return;
+        }
+        if (version !== navigation) return;
+        const {channel, is_owner: owner} = page;
+        const query = encodeURIComponent(channel.id);
+        if (id === "me") history.replaceState({}, "", "/?channel=" + query);
+        document.title = `${channel.name} — MicroTube`;
+        app.innerHTML = `<section class="channel-page">
+            ${owner ? '<div class="channel-tools"><h2>Manage channel</h2><button data-action="profile">Edit channel</button> <button data-action="logout">Sign out</button></div>' : ""}
+            <h1>${escapeHtml(channel.name)}</h1>
+            <p class="channel-handle">@${escapeHtml(channel.handle)}</p>
+            ${channel.description ? `<p class="description">${escapeHtml(channel.description)}</p>` : ""}
+            <h2 class="channel-videos">Videos</h2><div class="video-grid"></div>
+            <p class="catalog-status" role="status"></p><p role="alert" hidden></p></section>`;
+        const section = app.querySelector("section");
+        const draw = video => owner ? `<article>${card(video)}<p class="channel-actions" data-id="${encodeURIComponent(video.id)}">
+            <button data-action="edit">Edit</button> <button data-action="delete">Delete</button></p></article>` : card(video);
+        loadGrid(section.querySelector(".video-grid"), section.querySelector(".catalog-status"), version,
+                 "/api/video/channel?id=" + query, draw, page,
+                 owner ? `<a href="${escapeHtml(serviceUrl(8082))}">Upload your first video</a>` : "No videos yet");
+        if (!owner) return;
+        section.onclick = async event => {
+            const button = event.target.closest("button[data-action]");
+            if (!button || button.disabled) return;
+            const {action} = button.dataset;
+            const video = button.parentElement.dataset.id;
+            const endpoint = "/api/upload/videos/" + video;
+            button.disabled = true;
+            try {
+                if (action === "profile") {
+                    editDialog("Edit channel", `<label>Name<input name="name" maxlength="80" value="${escapeHtml(channel.name)}"></label>
+                        <label>Channel handle<input name="handle" required pattern="@?[A-Za-z0-9_]{3,40}" value="@${escapeHtml(channel.handle)}"></label>
+                        <label>Description<textarea name="description" maxlength="500">${escapeHtml(channel.description)}</textarea></label>`, "/api/auth/channel");
+                } else if (action === "logout") {
+                    await api("/api/auth/logout", {method: "POST"});
+                    location.reload();
+                } else if (action === "edit") {
+                    const details = await api("/api/video/metadata?id=" + video, {cache: "no-store"});
+                    if (version !== navigation) return;
+                    editDialog("Edit video", `<label>Video title<input name="title" required value="${escapeHtml(details.title)}"></label>
+                        <label>Description<textarea name="description">${escapeHtml(details.description)}</textarea></label>
+                        <label>Tags<input name="tags" value="${escapeHtml(details.tags.join(" "))}"></label>
+                        <label>Thumbnail<input name="thumbnail" type="file" accept="image/jpeg,image/png,image/webp"></label>`, endpoint);
+                } else if (window.confirm(`Delete “${button.closest("article").querySelector("h3").textContent}”?`)) {
+                    await api(endpoint, {method: "DELETE"});
+                    route();
+                }
+            } catch (error) {
+                const message = section.querySelector('[role="alert"]');
+                message.textContent = error.message;
+                message.hidden = false;
+            } finally {
+                button.disabled = false;
+            }
+        };
     }
 
     function loadHls() {
@@ -243,6 +368,7 @@
         app.innerHTML = `<div class="watch-layout"><section class="video-detail">
             <div class="player-frame"><video controls playsinline preload="metadata" aria-label="Video player"></video></div>
             <h1>${escapeHtml(title)}</h1>
+            ${details.channel ? `<p>${channelLink(details.channel)}</p>` : ""}
             <nav class="tags" aria-label="Tags">${tags.map(tag => `<a href="/?search=${encodeURIComponent(tag)}">#${escapeHtml(tag)}</a>`).join("")}</nav>
             ${description ? `<p class="description">${escapeHtml(description)}</p>` : ""}
             <p class="notice" id="video-error" role="status" hidden>Could not play the video. Check its ID and the service availability.</p>
@@ -307,6 +433,7 @@
         const version = ++navigation;
         const params = new URLSearchParams(location.search);
         if (params.has("video")) renderWatch(params, version);
+        else if (params.has("channel")) renderChannel(params.get("channel"), version);
         else renderHome(params, version);
     }
 
