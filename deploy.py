@@ -29,7 +29,10 @@ image = (
     .add_local_dir(ROOT / "frontend", "/app/frontend", copy=True)
     .add_local_dir(ROOT / "assets", "/app/assets", copy=True)
 )
-frontend_image = image.run_commands("python /app/frontend/main/build-player-assets.py /app/player-assets")
+frontend_image = image.run_commands(
+    "python /app/frontend/build-js.py /app/frontend",
+    "python /app/frontend/main/build-player-assets.py /app/player-assets",
+)
 upload_worker_image = runtime.apt_install("ffmpeg").add_local_dir(ROOT / "backend", "/app/backend", copy=True)
 
 def cache_model():
