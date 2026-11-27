@@ -65,6 +65,7 @@ class VideoTests(unittest.TestCase):
         self.assertEqual(metadata["title"], "Range test clip")
         self.assertEqual(metadata["duration_seconds"], 2)
         self.assertEqual(metadata["tags"], ["second", "first"])
+        self.assertEqual(set(metadata["channel"]), {"handle", "name"})
         body, _ = self.get(path, headers={"If-None-Match": headers["ETag"]}, status=304)
         self.assertEqual(body, b"")
 

@@ -194,10 +194,11 @@ def metadata(request: Request, id: str = Query(pattern=r"^[A-Za-z0-9_-]{8}$")):
     if row is None:
         raise HTTPException(404, "Video not found", headers={"Cache-Control": "no-store"})
     title, description, duration_seconds, owner, tags = row
+    author = channel_profiles([owner], optional=True).get(owner)
     details = {
         "id": id, "title": title, "description": description,
         "duration_seconds": duration_seconds, "tags": tags,
-        "channel": channel_profiles([owner], optional=True).get(owner),
+        "channel": {"handle": author["handle"], "name": author["name"]} if author else None,
     }
     path = playback_path(id)
     if (path / "master.m3u8").is_file():
