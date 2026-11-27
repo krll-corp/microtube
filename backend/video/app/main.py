@@ -6,12 +6,13 @@ from email.utils import formatdate
 from hashlib import sha256
 from secrets import token_hex
 from threading import Lock
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 import psycopg2
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from pydantic import Field
 from microtube_auth import channel_profiles, require_user, user_token
 from microtube_storage import PLAYBACK_HEIGHTS, find_video, open_video, playback_path
 from feed import pool_page, random_page, refresh_pool
@@ -141,7 +142,7 @@ def feed(
 
 @app.get("/channel")
 def channel(
-    id: UUID | Literal["me"],
+    id: UUID | Literal["me"] | Annotated[str, Field(pattern=r"^@[A-Za-z0-9_]{3,40}$")],
     after: str = Query(default="", pattern=r"^(?:[A-Za-z0-9_-]{8})?$"),
     token=Depends(user_token),
 ):
@@ -152,7 +153,12 @@ def channel(
         except HTTPException as error:
             if id == "me" or error.status_code not in (401, 503):
                 raise
-    profiles = channel_profiles([viewer]) if id == "me" else channel_profiles(id=id)
+    if id == "me":
+        profiles = channel_profiles([viewer])
+    elif isinstance(id, str):
+        profiles = channel_profiles(handle=id[1:].lower())
+    else:
+        profiles = channel_profiles(id=id)
     if not profiles:
         raise HTTPException(404, "Channel not found")
     owner, profile = next(iter(profiles.items()))

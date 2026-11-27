@@ -43,5 +43,8 @@ def run(req: str = Query(min_length=1, pattern=r"\S"), limit: int = Query(defaul
             rows = cursor.fetchall()
     profiles = channel_profiles((row["owner_hash"] for row in rows), optional=True)
     for row in rows:
-        row["channel"] = profiles.get(row.pop("owner_hash"))
+        author = profiles.get(row.pop("owner_hash"))
+        row["channel"] = {"handle": author["handle"], "name": author["name"]} if author else None
+        if row["thumbnail_version"] is None:
+            del row["thumbnail_version"]
     return rows
