@@ -1,6 +1,6 @@
 import unittest
 
-from support import client, request
+from support import ROOT, client, request
 
 
 class MonitorTests(unittest.TestCase):
@@ -16,3 +16,12 @@ class MonitorTests(unittest.TestCase):
         body, headers = request(client(), "main", "/shared/base.css")
         self.assertEqual(headers.get_content_type(), "text/css")
         self.assertIn(b"@font-face", body)
+
+    def test_frontends_serve_minified_theme(self):
+        original_size = (ROOT / "frontend/shared/theme.js").stat().st_size
+        for service in ("main", "auth", "upload", "monitor"):
+            with self.subTest(service=service):
+                body, headers = request(client(), service, "/shared/theme.js")
+                self.assertIn("javascript", headers.get_content_type())
+                self.assertIn(b"microtube_theme", body)
+                self.assertLess(len(body), original_size)

@@ -265,7 +265,8 @@ gradients and avatars from older implementations are not design precedent.
   stream from disk; legacy full-file behavior is preserved. `GET /videos` without
   an ID is a health check.
 - `GET /search?req=<text>&limit=20` ranks indexed rows in PostgreSQL and returns
-  `id`, `metadata`, `score`, `video_score`, `tag_score`. The current combined score
+  card fields `id`, `title`, `duration_seconds` and optional `thumbnail_version`.
+  The `channel` field is null or contains `handle` and `name`. The current combined score
   is MAX(video cosine, best tag cosine), explicitly provisional. Missing vectors
   are skipped; limit is 1–100. `backend/text/app/search.sql` uses `videos.vector`,
   `tags.vector` and `metadata.tag_ids`, scoring shared tags once per query. It
@@ -359,8 +360,10 @@ gradients and avatars from older implementations are not design precedent.
   need an explicit migration; rebuilding an image does not apply schema changes.
 - Rebuilding an image alone does not update a running container. Use Compose to
   recreate the affected service. Restart consumers after changing shared Python code.
-- Shared CSS/JS changes are visible through the frontend mount without rebuilding
-  images. Reload the browser; HTML and page-local JS changes still require a rebuild.
+- Shared CSS updates on browser reload. Frontend builds minify JavaScript and
+  inline scripts with `frontend/build-js.py`. Rebuild the affected image for
+  HTML and page-local JS changes, and all frontend images for theme JS changes.
+  The frontend Dockerfiles use `frontend/` as their build context.
 
 Useful commands, run from the repository root:
 

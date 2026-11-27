@@ -3,8 +3,8 @@ name: microtube
 services:
   frontend-main:
     build:
-      context: ./frontend/main
-      dockerfile: dockerfile
+      context: ./frontend
+      dockerfile: main/dockerfile
     volumes:
       - ./frontend/shared:/usr/share/nginx/html/shared:ro
       - ./assets:/usr/share/nginx/html/assets:ro
@@ -20,8 +20,8 @@ services:
 
   frontend-upload:
     build:
-      context: ./frontend/upload
-      dockerfile: dockerfile
+      context: ./frontend
+      dockerfile: upload/dockerfile
     volumes:
       - ./frontend/shared:/usr/share/nginx/html/shared:ro
     ports:
@@ -35,8 +35,8 @@ services:
 
   frontend-monitor:
     build:
-      context: ./frontend/monitor
-      dockerfile: dockerfile
+      context: ./frontend
+      dockerfile: monitor/dockerfile
     volumes:
       - ./frontend/shared:/usr/share/nginx/html/shared:ro
     ports:
@@ -50,8 +50,8 @@ services:
 
   frontend-auth:
     build:
-      context: ./frontend/auth
-      dockerfile: dockerfile
+      context: ./frontend
+      dockerfile: auth/dockerfile
     volumes:
       - ./frontend/shared:/usr/share/nginx/html/shared:ro
     ports:
