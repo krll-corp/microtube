@@ -18,7 +18,7 @@ WITH query AS (
     LEFT JOIN video_tags USING (hash)
     WHERE videos.indexed
 ), ranked AS (
-    SELECT hash, video_score, tag_score,
+    SELECT hash,
         -- TODO: Decide how to combine video/tag scores; MAX is provisional.
         GREATEST(video_score, tag_score) AS score
     FROM scores
@@ -26,7 +26,9 @@ WITH query AS (
     ORDER BY score DESC, hash
     LIMIT %s
 )
-SELECT ranked.hash AS id, videos.metadata - ARRAY['owner_hash', 'upload_key'] AS metadata,
-    videos.metadata->>'owner_hash' AS owner_hash, ranked.score, ranked.video_score, ranked.tag_score
+SELECT ranked.hash AS id, videos.metadata->>'title' AS title,
+    videos.metadata->'duration_seconds' AS duration_seconds,
+    videos.metadata->>'thumbnail_version' AS thumbnail_version,
+    videos.metadata->>'owner_hash' AS owner_hash
 FROM ranked JOIN videos USING (hash)
 ORDER BY ranked.score DESC, ranked.hash;
