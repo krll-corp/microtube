@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import time
@@ -19,23 +20,22 @@ def connect():
 
 
 def index_tags(tag_ids):
-    with closing(connect()) as connection:
-        for tag_id in dict.fromkeys(tag_ids):
-            with connection:
-                with connection.cursor() as cursor:
-                    cursor.execute("SELECT tag, vector IS NOT NULL FROM tags WHERE tag_id = %s", (tag_id,))
-                    row = cursor.fetchone()
-                    if row is None:
-                        raise LookupError(f"Tag {tag_id} disappeared during indexing")
-                    tag, indexed = row
-            if not indexed:
-                embedding = get_embedding("http://backend-ai-text:4001/embedding/text", {"text": tag})
-                with connection:
-                    with connection.cursor() as cursor:
-                        cursor.execute(
-                            "UPDATE tags SET vector = %s::vector WHERE tag_id = %s AND vector IS NULL",
-                            (Json(embedding), tag_id),
-                        )
+    if not tag_ids:
+        return
+    with closing(connect()) as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT tag_id, tag, vector IS NOT NULL FROM tags WHERE tag_id = ANY(%s)", (tag_ids,))
+        tags = cursor.fetchall()
+    if len(tags) != len(set(tag_ids)):
+        raise LookupError("A tag disappeared during indexing")
+
+    for tag_id, tag, indexed in tags:
+        if not indexed:
+            embedding = get_embedding("http://backend-ai-text:4001/embedding/text", {"text": tag})
+            with closing(connect()) as connection, connection, connection.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE tags SET vector = %s::vector WHERE tag_id = %s AND vector IS NULL",
+                    (Json(embedding), tag_id),
+                )
 
 
 def run(video):
@@ -52,7 +52,7 @@ def run(video):
                     return None
                 cursor.execute(
                     "UPDATE videos SET processing_now = TRUE "
-                    "WHERE hash = %s AND indexed = FALSE RETURNING metadata->'tag_ids'",
+                    "WHERE hash = %s AND indexed = FALSE RETURNING metadata->'tag_ids', vector::text",
                     (video_id,),
                 )
                 row = cursor.fetchone()
@@ -60,29 +60,35 @@ def run(video):
         if row is None:
             return None
 
-        tag_ids = row[0]
+        tag_ids, stored_vector = row
+        tag_ids = tag_ids or []
         logging.info("Starting indexing for %s", video_id)
         try:
-            vector = get_embedding("http://backend-ai-video:4001/embedding/video", {"hash": video_id})
+            vector = json.loads(stored_vector) if stored_vector is not None else get_embedding(
+                "http://backend-ai-video:4001/embedding/video", {"hash": video_id},
+            )
             index_tags(tag_ids)
-            with connection:
-                with connection.cursor() as cursor:
-                    cursor.execute(
-                        "UPDATE videos SET vector = %s::vector, "
-                        "indexed = COALESCE(metadata->'tag_ids' = %s, FALSE), processing_now = FALSE "
-                        "WHERE hash = %s",
-                        (Json(vector), Json(tag_ids), video_id),
-                    )
-                    if cursor.rowcount != 1:
-                        return None
+            # PostgreSQL can scale down while the embedding services are working.
+            with closing(connect()) as writer, writer, writer.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE videos SET vector = %s::vector, "
+                    "indexed = COALESCE(NULLIF(metadata->'tag_ids', 'null'::jsonb), '[]'::jsonb) = %s, "
+                    "processing_now = FALSE WHERE hash = %s RETURNING indexed",
+                    (Json(vector), Json(tag_ids), video_id),
+                )
+                finished = cursor.fetchone()
+                if not finished or not finished[0]:
+                    return None
         except Exception:
-            with connection:
-                with connection.cursor() as cursor:
+            try:
+                with closing(connect()) as writer, writer, writer.cursor() as cursor:
                     cursor.execute(
                         "UPDATE videos SET processing_now = FALSE "
                         "WHERE hash = %s AND indexed = FALSE",
                         (video_id,),
                     )
+            except Exception:
+                logging.exception("Could not reset indexing state for %s", video_id)
             raise
 
     logging.info(
