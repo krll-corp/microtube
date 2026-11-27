@@ -156,11 +156,13 @@ def edit_channel(data: Profile = Form(), token=Depends(user_token)):
 
 
 @internal.get("/channels")
-def profiles(id: UUID | None = None, owner: list[str] = Query(default=[])):
+def profiles(id: UUID | None = None, owner: list[str] = Query(default=[]),
+             handle: str | None = Query(default=None, pattern=r"^[a-z0-9_]{3,40}$")):
     with closing(connect()) as connection, connection.cursor() as cursor:
         cursor.execute(
-            f"SELECT login_hash, {PROFILE_COLUMNS} FROM users WHERE channel_id = %s OR login_hash = ANY(%s)",
-            (str(id) if id else None, owner),
+            f"SELECT login_hash, {PROFILE_COLUMNS} FROM users "
+            "WHERE channel_id = %s OR login_hash = ANY(%s) OR handle = %s",
+            (str(id) if id else None, owner, handle),
         )
         return {row[0]: profile(row[1:]) for row in cursor.fetchall()}
 

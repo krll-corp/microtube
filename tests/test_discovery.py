@@ -53,8 +53,16 @@ class DiscoveryTests(unittest.TestCase):
         results, _ = get_json(viewer, "/api/search?req=forest&limit=100")
         matches = [row for row in results if row["id"] in {forest, ocean, pending}]
         self.assertEqual([row["id"] for row in matches], [forest, ocean])
-        self.assertGreater(matches[0]["tag_score"], matches[1]["tag_score"])
-        self.assertEqual(matches[0]["video_score"], matches[1]["video_score"])
+        self.assertEqual([row["title"] for row in matches], ["Forest", "Ocean"])
+        for row in matches:
+            self.assertEqual(set(row), {"id", "title", "duration_seconds", "channel"})
+            self.assertEqual(set(row["channel"]), {"handle", "name"})
+        handle = matches[0]["channel"]["handle"]
+        channel, _ = get_json(client(), "/api/video/channel?" + urlencode({"id": "@" + handle.upper()}))
+        self.assertFalse(channel["is_owner"])
+        self.assertIn(forest, {card["id"] for card in channel["items"]})
+        legacy, _ = get_json(client(), "/api/video/channel?id=" + channel["channel"]["id"])
+        self.assertEqual(legacy, channel)
 
         related, _ = get_json(viewer, f"/api/video/related?id={forest}")
         ids = {card["id"] for card in related["items"]}

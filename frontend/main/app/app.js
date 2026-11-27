@@ -53,8 +53,12 @@
             <h3>${escapeHtml(video.title || "Video on MicroTube")}</h3></a>`;
     }
 
+    function channelUrl(handle) {
+        return "/?channel=" + encodeURIComponent("@" + handle);
+    }
+
     function channelLink(channel) {
-        return channel ? `<a href="/?channel=${encodeURIComponent(channel.id)}">${escapeHtml(channel.name)}</a>` : "";
+        return channel ? `<a href="${channelUrl(channel.handle)}">${escapeHtml(channel.name)}</a>` : "";
     }
 
     async function loadSearch(query, grid, status, version) {
@@ -81,8 +85,8 @@
             grid.innerHTML = channels
                 ? results.map(channel => `<article><h2>${channelLink(channel)}</h2>
                     <p>@${escapeHtml(channel.handle)}</p></article>`).join("")
-                : results.map(({id, metadata, channel}) =>
-                    `<article>${card({...metadata, id})}${channelLink(channel)}</article>`).join("");
+                : results.map(video =>
+                    `<article>${card(video)}${channelLink(video.channel)}</article>`).join("");
             status.textContent = results.length ? "" : channels ? "No matching channels." : "No matching videos.";
             status.hidden = results.length > 0;
         } catch {
@@ -161,7 +165,7 @@
         return response.status === 204 ? null : response.json();
     }
 
-    function editDialog(title, fields, endpoint) {
+    function editDialog(title, fields, endpoint, onSave = route) {
         const dialog = document.createElement("dialog");
         dialog.innerHTML = `<form><h2>${title}</h2>${fields}<p role="alert" hidden></p>
             <button type="submit">Save</button> <button type="button">Cancel</button></form>`;
@@ -172,9 +176,10 @@
             const save = form.querySelector('[type="submit"]');
             save.disabled = true;
             try {
-                await api(endpoint, {method: "POST", body: new FormData(form)});
+                const saved = await api(endpoint, {method: "POST", body: new FormData(form)});
+                if (!dialog.isConnected) return;
                 dialog.close();
-                route();
+                onSave(saved);
             } catch (error) {
                 const message = form.querySelector('[role="alert"]');
                 message.textContent = error.message;
@@ -202,7 +207,7 @@
         if (version !== navigation) return;
         const {channel, is_owner: owner} = page;
         const query = encodeURIComponent(channel.id);
-        if (id === "me") history.replaceState({}, "", "/?channel=" + query);
+        if (id === "me") history.replaceState({}, "", channelUrl(channel.handle));
         document.title = `${channel.name} — MicroTube`;
         app.innerHTML = `<section class="channel-page">
             ${owner ? '<div class="channel-tools"><h2>Manage channel</h2><button data-action="profile">Edit channel</button> <button data-action="logout">Sign out</button></div>' : ""}
@@ -229,7 +234,10 @@
                 if (action === "profile") {
                     editDialog("Edit channel", `<label>Name<input name="name" maxlength="80" value="${escapeHtml(channel.name)}"></label>
                         <label>Channel handle<input name="handle" required pattern="@?[A-Za-z0-9_]{3,40}" value="@${escapeHtml(channel.handle)}"></label>
-                        <label>Description<textarea name="description" maxlength="500">${escapeHtml(channel.description)}</textarea></label>`, "/api/auth/channel");
+                        <label>Description<textarea name="description" maxlength="500">${escapeHtml(channel.description)}</textarea></label>`, "/api/auth/channel", profile => {
+                        history.replaceState({}, "", channelUrl(profile.handle));
+                        route();
+                    });
                 } else if (action === "logout") {
                     await api("/api/auth/logout", {method: "POST"});
                     location.reload();

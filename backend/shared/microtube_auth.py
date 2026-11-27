@@ -41,11 +41,13 @@ def auth_json(path, headers=None, *, timeout=3):
         raise HTTPException(503, "Authentication service unavailable") from error
 
 
-def channel_profiles(owners=(), id=None, *, optional=False):
+def channel_profiles(owners=(), id=None, *, handle=None, optional=False):
     query = {"owner": sorted({owner for owner in owners if owner})}
     if id is not None:
         query["id"] = str(id)
-    elif not query["owner"]:
+    if handle is not None:
+        query["handle"] = handle
+    if not any(query.values()):
         return {}
     try:
         return auth_json("/channels?" + urlencode(query, doseq=True), timeout=3 if optional else 15)
