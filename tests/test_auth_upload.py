@@ -41,6 +41,13 @@ class AuthTests(unittest.TestCase):
         self.register()
         self.register(status=409)
 
+    def test_channel_search_returns_link_fields(self):
+        handle = "channel_" + token_hex(8)
+        self.auth("register", {**self.credentials(), "handle": handle}, status=201)
+        query = urlencode({"q": "@" + handle.upper()})
+        body, _ = request(client(), "main", f"/api/auth/channels?{query}")
+        self.assertEqual(json.loads(body), [{"handle": handle, "name": handle}])
+
     def test_register_issues_bearer_token_for_new_account(self):
         body, _ = self.register()
         token = json.loads(body)["token"]
@@ -76,6 +83,7 @@ class UploadTests(unittest.TestCase):
         first, second = ("tag-" + token_hex(4) for _ in range(2))
         result = upload(opener, title, self.clip, tags=f"{first}  {second} {first}")
         self.assertEqual(result["owner_hash"], json.loads(body)["login_hash"])
+        self.assertNotIn("description", result)
         self.assertEqual(result["size"], len(self.clip))
         self.assertAlmostEqual(result["duration_seconds"], 2, places=2)
         self.assertTrue(result["stored"])
@@ -181,7 +189,7 @@ class UploadTests(unittest.TestCase):
                 form = urlencode({"title": "Deferred upload", "defer_processing": "true",
                                   "filename": "video.mp4", "size": len(data)}).encode()
                 body, _ = request(opener, "upload", "/api/upload/upload", data=form, headers=key, status=202)
-                self.assertTrue(json.loads(body)["processing"])
+                self.assertEqual(json.loads(body), {"processing": True})
                 poll = Request(address("upload") + "/api/upload/status", headers=key)
                 deadline = monotonic() + 20
                 while True:
@@ -192,10 +200,13 @@ class UploadTests(unittest.TestCase):
                     with response:
                         status = response.status
                         result = json.load(response)
+                    if status == 202:
+                        self.assertNotIn("idempotency_key", result)
                     if status != 202 or monotonic() >= deadline:
                         break
                     sleep(0.1)
                 self.assertEqual(status, expected)
                 if status == 200:
+                    self.assertNotIn("description", result)
                     body, _ = request(client(), "main", f"/api/video/videos?id={result['id']}")
                     self.assertEqual(body, data)

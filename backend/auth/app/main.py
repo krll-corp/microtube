@@ -131,10 +131,10 @@ def me(token=Depends(user_token)):
 def search_channels(q: str = Query(pattern=r"^@?[A-Za-z0-9_]{1,40}$")):
     with closing(connect()) as connection, connection.cursor() as cursor:
         cursor.execute(
-            f"SELECT {PROFILE_COLUMNS} FROM users WHERE starts_with(handle, %s) ORDER BY handle LIMIT 24",
+            "SELECT handle, display_name FROM users WHERE starts_with(handle, %s) ORDER BY handle LIMIT 24",
             (q.removeprefix("@").lower(),),
         )
-        return [profile(row) for row in cursor.fetchall()]
+        return [{"handle": handle, "name": name or handle} for handle, name in cursor.fetchall()]
 
 
 @app.post("/auth/channel")
