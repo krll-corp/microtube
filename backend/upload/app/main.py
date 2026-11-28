@@ -318,6 +318,7 @@ def run(
     thumbnail_size: int = Form(0, ge=0),
     defer_processing: bool = Form(False),
 ):
+    generated_key = None
     if file is not None:
         media = inspect_upload(file.file)
         if media["mode"] != "transcode":
@@ -327,7 +328,9 @@ def run(
                                       mode=media["mode"])
             return queue_playback(background, result)
         filename = file.filename or "video"
-        idempotency_key = idempotency_key or secrets.token_hex(16)
+        if idempotency_key is None:
+            generated_key = secrets.token_hex(16)
+            idempotency_key = generated_key
     elif not idempotency_key or not filename or size is None:
         raise HTTPException(422, "A file or completed upload parts are required")
 
@@ -373,13 +376,13 @@ def run(
         elif not submit or job.get("call_id"):
             if not submit:
                 background.add_task(process_upload, owner_hash, idempotency_key)
-            return pending_upload(job, idempotency_key)
+            return pending_upload(job, generated_key=generated_key)
         if submit:
             job["call_id"] = submit(owner_hash, idempotency_key).object_id
         write_job(directory, job)
     if not submit:
         background.add_task(process_upload, owner_hash, idempotency_key)
-    return pending_upload(job, idempotency_key)
+    return pending_upload(job, generated_key=generated_key)
 
 
 def read_job(directory):
@@ -406,8 +409,10 @@ def clear_job(directory):
         commit_media()
 
 
-def pending_upload(job, key):
-    result = {"processing": True, "idempotency_key": key}
+def pending_upload(job, *, generated_key=None):
+    result = {"processing": True}
+    if generated_key is not None:
+        result["idempotency_key"] = generated_key
     if job["mode"] == "transcode":
         result["progress"] = job["progress"]
     return JSONResponse(result, status_code=202, headers={"Cache-Control": "no-store"})
@@ -438,7 +443,7 @@ def upload_status(background: BackgroundTasks, idempotency_key: UploadKey, owner
                 raise HTTPException(*job["error"])
         if not getattr(app.state, "submit_upload", None) and try_job_lock(cursor, owner_hash, idempotency_key):
             background.add_task(process_upload, owner_hash, idempotency_key)
-        return pending_upload(job, idempotency_key)
+        return pending_upload(job)
 
 
 def publish_job(directory, owner_hash, key, job, processed=None):
@@ -623,7 +628,6 @@ def upload_response(metadata, tag_names):
         "filename": metadata["filename"],
         "size": metadata["size"],
         "title": metadata["title"],
-        "description": metadata["description"],
         "duration_seconds": metadata.get("duration_seconds"),
         "tags": tag_names,
         "tag_ids": metadata["tag_ids"],
