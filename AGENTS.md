@@ -45,9 +45,9 @@ The proposed `microtube.local` address is a development idea, not a deployed dom
 
 ## Planned versus implemented
 
-- Docker Compose is the current deployment, with one instance of each service.
-  Kubernetes Deployments, Services, Ingress, HPA, and persistent-volume setup are
-  future infrastructure work; the presentation's cluster diagram is a target.
+- Docker Compose runs local development and CI with one instance of each service.
+  Production deploys on Modal with rolling releases and scale-to-zero.
+  The presentation's Kubernetes diagram records the earlier infrastructure proposal.
 - RabbitMQ upload events and Grafana metrics are proposed. Today indexing polls
   PostgreSQL and the monitor page probes HTTP endpoints. No broker or metrics
   platform is configured in Compose.
