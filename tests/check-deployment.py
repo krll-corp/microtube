@@ -3,7 +3,10 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from shutil import copyfile
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 from urllib.request import Request, urlopen
 
@@ -46,14 +49,22 @@ def get(url, content_type, *, final_url=None):
         return response.read()
 
 
-def check_http(url):
+def expected_script_digest():
+    with TemporaryDirectory(prefix="microtube-cd-") as directory:
+        script = Path(directory) / "app.js"
+        copyfile(ROOT / "frontend/main/app/app.js", script)
+        subprocess.run([sys.executable, str(ROOT / "frontend/build-js.py"), directory], check=True)
+        return sha256(script.read_bytes()).digest()
+
+
+def check_http(url, expected_digest):
     for path in ("/", "/auth/", "/monitor/"):
         if b"microtube" not in get(url + path, "text/html").lower():
             raise RuntimeError(f"Unexpected HTML at {path}")
     get(url + "/upload/", "text/html", final_url=url + "/auth/")
     get(url + "/shared/base.css", "text/css")
     script = get(url + "/app.js", "text/javascript")
-    if sha256(script).digest() != sha256((ROOT / "frontend/main/app/app.js").read_bytes()).digest():
+    if sha256(script).digest() != expected_digest:
         raise RuntimeError("The frontend is serving a different app.js")
     catalog = json.loads(get(url + "/api/video/catalog?limit=1", "application/json"))
     if not isinstance(catalog, dict) or not isinstance(catalog.get("items"), list):
@@ -81,9 +92,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--timeout", type=int, default=240)
     arguments = parser.parse_args()
+    expected_digest = expected_script_digest()
     url = wait_for(check_modal, arguments.timeout)
     print(f"Modal services are ready at {url}", flush=True)
-    wait_for(lambda: check_http(url), arguments.timeout)
+    wait_for(lambda: check_http(url, expected_digest), arguments.timeout)
     print("HTTP deployment checks passed", flush=True)
     summary = os.getenv("GITHUB_STEP_SUMMARY")
     if summary:
