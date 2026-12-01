@@ -8,6 +8,10 @@ CREATE TABLE IF NOT EXISTS watch_history (
     PRIMARY KEY (login_hash, video_id)
 );
 
+ALTER TABLE watch_history
+    ALTER COLUMN first_watched_at DROP NOT NULL,
+    ADD COLUMN IF NOT EXISTS position_seconds DOUBLE PRECISION;
+
 CREATE TABLE IF NOT EXISTS user_feed (
     login_hash TEXT NOT NULL,
     version BIGINT GENERATED ALWAYS AS IDENTITY,

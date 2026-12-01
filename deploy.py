@@ -172,10 +172,11 @@ def serve(name):
         if host:
             request.scope["headers"] = [(key, value) for key, value in request.scope["headers"] if key != b"host"]
             request.scope["headers"].append((b"host", host.encode("ascii")))
-        if name in ("video", "ai/video"):
+        video_files = name == "video" and request.url.path != "/progress"
+        if video_files or name == "ai/video":
             await media.reload.aio()
         response = await call_next(request)
-        if name == "video":
+        if video_files:
             await media.commit.aio()
         if response.status_code < 400 and (request.method in ("POST", "DELETE") or request.url.path == "/feed"):
             video_write = request.url.path.startswith("/videos/")

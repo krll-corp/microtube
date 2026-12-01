@@ -80,6 +80,11 @@ class DiscoveryTests(unittest.TestCase):
         request(client(), "main", history + watched[0], method="POST", status=401)
         for video_id in [*watched[:-1], watched[0]]:
             request(viewer, "main", history + video_id, method="POST", status=204)
+        progress_path = "/api/video/progress?id=" + watched[-1]
+        progress, _ = get_json(viewer, progress_path)
+        request(viewer, "main", progress_path, status=204,
+                data=json.dumps({**progress, "position_seconds": 1}).encode(),
+                headers={"Content-Type": "application/json"})
         shuffled, _ = get_json(viewer, feed)
         self.assertIn("seed", shuffled["next"])
 
