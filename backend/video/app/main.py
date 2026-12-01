@@ -4,7 +4,7 @@ from collections import OrderedDict
 from contextlib import closing
 from email.utils import formatdate
 from hashlib import sha256
-from secrets import token_hex
+from secrets import compare_digest, token_hex
 from threading import Lock
 from typing import Annotated, Literal
 from uuid import UUID
@@ -12,7 +12,7 @@ from uuid import UUID
 import psycopg2
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from pydantic import Field
+from pydantic import BaseModel, Field, FiniteFloat
 from microtube_auth import channel_profiles, require_user, user_token
 from microtube_storage import PLAYBACK_HEIGHTS, find_video, open_video, playback_path
 from feed import pool_page, random_page, refresh_pool
@@ -24,6 +24,11 @@ CHUNK_SIZE = 1024 * 1024
 cache = OrderedDict()
 cache_lock = Lock()
 app = FastAPI()
+
+
+class PlaybackProgress(BaseModel):
+    position_seconds: FiniteFloat | None = Field(ge=0)
+    playback_key: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 def connect():
@@ -89,12 +94,65 @@ def record_watch(
             cursor.execute(
                 "INSERT INTO watch_history (login_hash, video_id) "
                 "SELECT %s, hash FROM videos WHERE hash = %s "
-                "ON CONFLICT (login_hash, video_id) DO UPDATE SET watched_at = clock_timestamp()",
+                "ON CONFLICT (login_hash, video_id) DO UPDATE SET watched_at = clock_timestamp(), "
+                "first_watched_at = COALESCE(watch_history.first_watched_at, EXCLUDED.first_watched_at)",
                 (login_hash, id),
             )
             if not cursor.rowcount:
                 raise HTTPException(404, "Video not found")
     return Response(status_code=204)
+
+
+def playback_key(token):
+    return sha256(f"microtube:playback:{token}".encode()).hexdigest()
+
+
+@app.get("/progress")
+def get_progress(
+    id: str = Query(pattern=r"^[A-Za-z0-9_-]{8}$"),
+    token=Depends(user_token),
+    login_hash: str = Depends(require_user),
+):
+    with closing(connect()) as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT position_seconds FROM watch_history WHERE login_hash = %s AND video_id = %s",
+                       (login_hash, id))
+        row = cursor.fetchone()
+    return JSONResponse(
+        {"position_seconds": row[0] if row else None, "playback_key": playback_key(token)},
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@app.post("/progress", status_code=204)
+def save_progress(
+    progress: PlaybackProgress,
+    id: str = Query(pattern=r"^[A-Za-z0-9_-]{8}$"),
+    token=Depends(user_token),
+    login_hash: str = Depends(require_user),
+):
+    # A player left open across a login change must not write to the new account.
+    if not compare_digest(progress.playback_key, playback_key(token)):
+        raise HTTPException(409, "Playback session changed")
+    with closing(connect()) as connection, connection, connection.cursor() as cursor:
+        if progress.position_seconds is None:
+            cursor.execute("DELETE FROM watch_history WHERE login_hash = %s AND video_id = %s "
+                           "AND first_watched_at IS NULL", (login_hash, id))
+            if not cursor.rowcount:
+                cursor.execute("UPDATE watch_history SET position_seconds = NULL, watched_at = clock_timestamp() "
+                               "WHERE login_hash = %s AND video_id = %s "
+                               "AND first_watched_at IS NOT NULL AND position_seconds IS NOT NULL",
+                               (login_hash, id))
+        else:
+            cursor.execute(
+                "INSERT INTO watch_history (login_hash, video_id, first_watched_at, position_seconds) "
+                "SELECT %s, hash, NULL, %s FROM videos WHERE hash = %s FOR KEY SHARE "
+                "ON CONFLICT (login_hash, video_id) DO UPDATE SET "
+                "position_seconds = EXCLUDED.position_seconds, watched_at = clock_timestamp()",
+                (login_hash, progress.position_seconds, id),
+            )
+            if not cursor.rowcount:
+                raise HTTPException(404, "Video not found")
+    return Response(status_code=204, headers={"Cache-Control": "private, no-store"})
 
 
 @app.get("/feed")

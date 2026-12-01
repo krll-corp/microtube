@@ -162,6 +162,33 @@ class BrowserTests(unittest.TestCase):
         expect(self.page.get_by_role("heading", name=title, level=1)).to_be_visible()
         expect(self.page.locator("video")).to_have_attribute("src", f"/api/video/videos?id={video['id']}")
 
+    def test_signed_in_player_resumes_after_reload(self):
+        auth = address("auth")
+        registered = self.context.request.post(auth + "/api/auth/register", form=account_credentials(),
+                                               headers={"Origin": auth})
+        self.assertEqual(registered.status, 201)
+        video_id = upload(account(), "Playback progress fixture", make_clip(8))["id"]
+        home = address("main")
+        url = f"{home}/api/video/progress?id={video_id}"
+        with self.page.expect_response(url):
+            self.page.goto(f"{home}/?video={video_id}")
+        player = self.page.locator("video")
+        player.evaluate("video => { video.muted = true; return video.play(); }")
+        self.page.wait_for_function("document.querySelector('video').currentTime > 1")
+        with self.page.expect_response(lambda response: response.url == url and response.request.method == "POST"
+                                       and response.request.post_data_json["position_seconds"] >= 1) as saved:
+            player.evaluate("video => video.pause()")
+        self.assertEqual(saved.value.status, 204)
+        position = saved.value.request.post_data_json["position_seconds"]
+        self.page.reload()
+        self.page.wait_for_function("position => Math.abs(document.querySelector('video')?.currentTime - position) < 0.1",
+                                    arg=position)
+        with self.page.expect_response(lambda response: response.url == url and response.request.method == "POST"
+                                       and response.request.post_data_json["position_seconds"] is None) as cleared:
+            player.evaluate("video => { video.muted = true; video.playbackRate = 4; return video.play(); }")
+        self.assertEqual(cleared.value.status, 204)
+        self.assertIsNone(self.context.request.get(url).json()["position_seconds"])
+
     def test_guest_search_shows_sign_in_link(self):
         self.page.goto(address("main"))
         search = self.page.get_by_role("searchbox", name="Search videos")

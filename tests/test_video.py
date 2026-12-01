@@ -8,7 +8,7 @@ from email.parser import BytesParser
 from pathlib import Path
 from unittest.mock import patch
 
-from support import account, client, make_clip, request, upload
+from support import account, client, compose, make_clip, request, upload
 
 
 class VideoTests(unittest.TestCase):
@@ -68,6 +68,42 @@ class VideoTests(unittest.TestCase):
         self.assertEqual(set(metadata["channel"]), {"handle", "name"})
         body, _ = self.get(path, headers={"If-None-Match": headers["ETag"]}, status=304)
         self.assertEqual(body, b"")
+
+    def test_playback_progress_is_private_to_the_viewer(self):
+        video_id = self.video["id"]
+        path = f"/api/video/progress?id={video_id}"
+        viewer = account()
+        other = account()
+        self.get(path, status=401)
+        body, headers = request(viewer, "main", path)
+        progress = json.loads(body)
+        self.assertEqual(headers["Cache-Control"], "private, no-store")
+        self.assertEqual(set(progress), {"position_seconds", "playback_key"})
+        self.assertIsNone(progress["position_seconds"])
+
+        data = json.dumps({**progress, "position_seconds": 1.2}).encode()
+        options = {"data": data, "headers": {"Content-Type": "application/json"}}
+        self.get(path, **options, status=401)
+        request(other, "main", path, **options, status=409)
+        request(viewer, "main", path, **options, status=204)
+        request(viewer, "main", f"/api/video/history?id={video_id}", method="POST", status=204)
+        self.assertEqual(json.loads(request(viewer, "main", path)[0])["position_seconds"], 1.2)
+        other_progress = json.loads(request(other, "main", path)[0])
+        self.assertIsNone(other_progress["position_seconds"])
+        metadata = json.loads(self.get(f"/api/video/metadata?id={video_id}")[0])
+        self.assertTrue(metadata.keys().isdisjoint(progress))
+
+        request(other, "main", path, data=json.dumps({**other_progress, "position_seconds": 1.2}).encode(),
+                headers=options["headers"], status=204)
+        for opener, initial in ((viewer, progress), (other, other_progress)):
+            request(opener, "main", path, data=json.dumps(initial).encode(), headers=options["headers"], status=204)
+            self.assertIsNone(json.loads(request(opener, "main", path)[0])["position_seconds"])
+        remaining = compose(
+            "exec", "-T", "db-videos", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "ci", "-d", "videos",
+            "-v", f"video_id={video_id}", input="SELECT first_watched_at IS NOT NULL AND position_seconds IS NULL "
+            "FROM watch_history WHERE video_id = :'video_id';", text=True, capture_output=True,
+        ).stdout.strip()
+        self.assertEqual(remaining, "t")
 
     def test_upload_provides_a_jpeg_thumbnail(self):
         body, headers = self.get(f"/api/video/thumbnail?id={self.video['id']}")

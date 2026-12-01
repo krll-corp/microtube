@@ -20,7 +20,8 @@ def refresh_pool(cursor, login_hash):
         WITH eligible AS MATERIALIZED (
             SELECT h.video_id, h.first_watched_at
             FROM watch_history h JOIN videos v ON v.hash = h.video_id
-            WHERE h.login_hash = %(user)s AND v.indexed AND v.vector IS NOT NULL
+            WHERE h.login_hash = %(user)s AND h.first_watched_at IS NOT NULL
+              AND v.indexed AND v.vector IS NOT NULL
         ), total AS (
             SELECT count(*) AS watched_count FROM eligible HAVING count(*) >= %(threshold)s
         ), recent AS (
@@ -37,6 +38,7 @@ def refresh_pool(cursor, login_hash):
             WHERE v.indexed AND v.vector IS NOT NULL AND vector_norm(profile.embedding) > 0
               AND NOT EXISTS (
                   SELECT 1 FROM watch_history h WHERE h.login_hash = %(user)s AND h.video_id = v.hash
+                    AND h.first_watched_at IS NOT NULL
               )
             ORDER BY v.vector <=> profile.embedding, v.hash LIMIT %(pool_size)s
         )
@@ -67,6 +69,7 @@ def pool_page(cursor, login_hash, pool, after, limit):
             WHERE p.position > COALESCE(array_position(f.video_ids, %(after)s), 0)
               AND NOT EXISTS (
                   SELECT 1 FROM watch_history h WHERE h.login_hash = f.login_hash AND h.video_id = v.hash
+                    AND h.first_watched_at IS NOT NULL
               )
             ORDER BY p.position LIMIT %(limit)s
         ) cards ON true
