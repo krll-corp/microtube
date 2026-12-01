@@ -14,10 +14,11 @@
     })[char]);
     let navigation = 0;
     let releasePlayer;
+    let releaseProgress;
     let hlsLibrary;
     let catalogObserver;
 
-    window.addEventListener("pageshow", async () => {
+    async function refreshSession() {
         uploadLink.hidden = true;
         accountLink.href = serviceUrl(8083);
         try {
@@ -25,8 +26,17 @@
             if (response.ok && (await response.json()).login_hash) {
                 uploadLink.hidden = false;
                 accountLink.href = "/?channel=me";
+                return true;
             }
         } catch {}
+        return false;
+    }
+
+    let session = refreshSession();
+    window.addEventListener("pageshow", event => {
+        if (!event.persisted) return;
+        session = refreshSession();
+        if (releaseProgress) route();
     });
 
     function formatDuration(seconds) {
@@ -298,7 +308,7 @@
             releasePlayer = null;
             player.onloadedmetadata = () => {
                 player.onloadedmetadata = null;
-                player.currentTime = position;
+                if (position > 0) player.currentTime = position;
                 if (resume) player.play().catch(() => {});
             };
             player.src = url;
@@ -341,6 +351,73 @@
         } else {
             player.src = original;
         }
+    }
+
+    function trackPlaybackProgress(player, id) {
+        const url = `/api/video/progress?id=${encodeURIComponent(id)}`;
+        const controller = new AbortController();
+        const {signal} = controller;
+        let playbackKey;
+        let resumeAt;
+        let sentPosition;
+        let nextSaveAt = 0;
+
+        function restorePosition() {
+            if (!Number.isFinite(resumeAt) || !player.readyState || !Number.isFinite(player.duration)) return;
+            const position = resumeAt;
+            resumeAt = null;
+            if (player.currentTime === 0 && !player.played.length && position > 0 && position < player.duration) {
+                player.currentTime = position;
+            }
+        }
+
+        async function loadPosition() {
+            try {
+                if (!await session || signal.aborted) return;
+                const response = await fetch(url, {cache: "no-store", signal});
+                if (!response.ok) return;
+                const progress = await response.json();
+                if (signal.aborted) return;
+                playbackKey = progress.playback_key;
+                resumeAt = sentPosition = progress.position_seconds;
+                restorePosition();
+                if (player.ended) savePosition();
+            } catch {}
+        }
+
+        async function savePosition() {
+            if (!playbackKey || !player.played.length || player.seeking || !Number.isFinite(player.currentTime)) return;
+            const position = player.ended ? null : Math.floor(player.currentTime * 10) / 10;
+            if (position === sentPosition) return;
+            sentPosition = position;
+            nextSaveAt = Date.now() + 15000;
+            try {
+                const response = await fetch(url, {
+                    method: "POST", keepalive: true,
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({position_seconds: position, playback_key: playbackKey}),
+                });
+                if (response.status === 401 || response.status === 409) playbackKey = null;
+                if (response.ok) return;
+            } catch {}
+            if (sentPosition === position) sentPosition = undefined;
+        }
+
+        player.addEventListener("loadedmetadata", restorePosition, {signal});
+        player.addEventListener("durationchange", restorePosition, {signal});
+        player.addEventListener("timeupdate", () => {
+            if (!player.paused && Date.now() >= nextSaveAt) savePosition();
+        }, {signal});
+        for (const event of ["pause", "ended", "seeked"]) player.addEventListener(event, savePosition, {signal});
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) savePosition();
+        }, {signal});
+        window.addEventListener("pagehide", savePosition, {signal});
+        loadPosition();
+        return () => {
+            savePosition();
+            controller.abort();
+        };
     }
 
     async function renderWatch(params, version) {
@@ -388,6 +465,7 @@
             </div>
         </aside></div>`;
         const player = app.querySelector("video");
+        releaseProgress = trackPlaybackProgress(player, id);
         const videoError = app.querySelector("#video-error");
         player.addEventListener("error", () => { videoError.hidden = false; });
         player.addEventListener("loadeddata", () => { videoError.hidden = true; });
@@ -435,6 +513,8 @@
     }
 
     function route() {
+        releaseProgress?.();
+        releaseProgress = null;
         releasePlayer?.();
         releasePlayer = null;
         catalogObserver?.disconnect();
