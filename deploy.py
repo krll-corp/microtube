@@ -51,7 +51,7 @@ gpu_image = (
 pg_image = modal.Image.from_registry("pgvector/pgvector:pg16", add_python="3.13").entrypoint([]).add_local_dir(
     ROOT / "db", "/app/db", copy=True,
 )
-cpu = dict(image=image, secrets=[credentials], cpu=0.125, memory=256,
+cpu = dict(image=image, secrets=[credentials], cpu=1, memory=512,
            min_containers=1, max_containers=4, scaledown_window=600, timeout=3600)
 upload_worker = {**cpu, "image": upload_worker_image, "cpu": 2, "memory": 4096,
                  "max_containers": 1, "timeout": 86400, "scaledown_window": 60}
