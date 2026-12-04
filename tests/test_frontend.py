@@ -61,6 +61,18 @@ class BrowserTests(unittest.TestCase):
         self.page.goto(address("upload"))
         expect(self.page.locator("#upload-form")).to_be_visible()
 
+    def test_user_click_refreshes_a_session(self):
+        auth = address("auth")
+        registered = self.context.request.post(auth + "/api/auth/register", form=account_credentials(),
+                                               headers={"Origin": auth})
+        self.assertEqual(registered.status, 201)
+        home = address("main")
+        self.page.goto(home)
+        with self.page.expect_response(home + "/api/auth/refresh") as renewed:
+            self.page.locator("#theme-toggle").click()
+        self.assertEqual(renewed.value.status, 200)
+        self.assertEqual(renewed.value.json(), {"expires_in": registered.json()["expires_in"]})
+
     def test_guest_is_redirected_from_upload_page(self):
         home = address("main")
         with self.page.expect_response(home + "/api/auth/me") as session:

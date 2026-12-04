@@ -56,30 +56,38 @@ def connect():
     )
 
 
-def session_user(token):
+def session_user(token, *, renew=False):
     if token is None:
         return None
     with token_lock:
         session = tokens.get(token)
-        if session is not None and session["expires_at"] > session_time():
+        now = session_time()
+        if session is not None and session["expires_at"] > now:
+            if renew:
+                tokens[token] = {**session, "expires_at": now + TOKEN_TTL}
             return session["login_hash"]
         tokens.pop(token, None)
     return None
 
 
-def start_session(login_hash, response):
-    token, now = secrets.token_urlsafe(32), session_time()
-    with token_lock:
-        for key in list(tokens.keys()):
-            session = tokens.get(key)
-            if session is not None and session["expires_at"] <= now:
-                tokens.pop(key, None)
-        tokens[token] = {"login_hash": login_hash, "expires_at": now + TOKEN_TTL}
+def set_session_cookie(response, token):
     response.set_cookie(
         COOKIE_NAME, token, max_age=TOKEN_TTL, httponly=True, samesite="strict",
         secure=os.getenv("AUTH_COOKIE_SECURE", "false").lower() == "true",
     )
     response.headers["Cache-Control"] = "no-store"
+
+
+def start_session(login_hash, response):
+    token = secrets.token_urlsafe(32)
+    with token_lock:
+        now = session_time()
+        for key in list(tokens.keys()):
+            session = tokens.get(key)
+            if session is not None and session["expires_at"] <= now:
+                tokens.pop(key, None)
+        tokens[token] = {"login_hash": login_hash, "expires_at": now + TOKEN_TTL}
+    set_session_cookie(response, token)
     return {"token": token, "expires_in": TOKEN_TTL}
 
 
@@ -125,6 +133,14 @@ def me(token=Depends(user_token)):
     if login_hash is None:
         raise HTTPException(401, "not logged in", headers={"WWW-Authenticate": "Bearer"})
     return {"login_hash": login_hash}
+
+
+@app.post("/auth/refresh")
+def refresh_session(response: Response, token=Depends(user_token)):
+    if session_user(token, renew=True) is None:
+        raise HTTPException(401, "not logged in", headers={"WWW-Authenticate": "Bearer"})
+    set_session_cookie(response, token)
+    return {"expires_in": TOKEN_TTL}
 
 
 @app.get("/auth/channels")
