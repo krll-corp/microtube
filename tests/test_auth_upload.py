@@ -55,6 +55,23 @@ class AuthTests(unittest.TestCase):
         body, _ = self.auth("me", headers={"Authorization": f"Bearer {token}"})
         self.assertEqual(json.loads(body), {"login_hash": self.login_hash})
 
+    def test_refresh_sets_the_same_cookie_and_requires_a_valid_session(self):
+        self.auth("refresh", {}, status=401)
+        body, _ = self.register()
+        session = json.loads(body)
+        self.auth("refresh", {}, status=403, headers={"Origin": "https://example.invalid"})
+
+        body, headers = self.auth("refresh", {})
+        self.assertEqual(json.loads(body), {"expires_in": session["expires_in"]})
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        cookie = headers["Set-Cookie"]
+        self.assertTrue(cookie.startswith(f"microtube_token={session['token']};"))
+        self.assertIn(f"Max-Age={session['expires_in']}", cookie)
+        self.assertIn("HttpOnly", cookie)
+
+        self.auth("logout", {})
+        self.auth("refresh", {}, status=401, headers={"Authorization": f"Bearer {session['token']}"})
+
     def test_login_and_logout(self):
         self.register()
         self.opener = client()
