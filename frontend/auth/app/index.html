@@ -9,6 +9,7 @@
     <script src="/shared/theme.js?v=2"></script>
     <link rel="stylesheet" href="/shared/base.css?v=4">
     <link rel="stylesheet" href="/shared/auth.css?v=2">
+    <script defer src="/shared/session.js?v=1"></script>
 </head>
 
 <body>
@@ -31,7 +32,7 @@
         </header>
         <main class="auth-page">
             <h1>Sign in / register</h1>
-            <form method="post">
+            <form method="post" data-session-change>
                 <div class="field">
                     <label for="login">Username</label>
 
@@ -78,7 +79,7 @@
             </form>
 
             <p id="auth-message" class="message" role="status" aria-live="polite" hidden></p>
-            <button id="logout" class="button" type="button" hidden>Sign out</button>
+            <button id="logout" class="button" type="button" data-session-change hidden>Sign out</button>
         </main>
     </div>
 

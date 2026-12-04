@@ -220,7 +220,7 @@
         if (id === "me") history.replaceState({}, "", channelUrl(channel.handle));
         document.title = `${channel.name} — MicroTube`;
         app.innerHTML = `<section class="channel-page">
-            ${owner ? '<div class="channel-tools"><h2>Manage channel</h2><button data-action="profile">Edit channel</button> <button data-action="logout">Sign out</button></div>' : ""}
+            ${owner ? '<div class="channel-tools"><h2>Manage channel</h2><button data-action="profile">Edit channel</button> <button data-action="logout" data-session-change>Sign out</button></div>' : ""}
             <h1>${escapeHtml(channel.name)}</h1>
             <p class="channel-handle">@${escapeHtml(channel.handle)}</p>
             ${channel.description ? `<p class="description">${escapeHtml(channel.description)}</p>` : ""}
