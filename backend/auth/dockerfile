@@ -1,7 +1,7 @@
 from python:3.13
 
 workdir /app
-run ["pip", "install", "fastapi", "uvicorn", "psycopg2", "python-multipart"]
+run ["pip", "install", "fastapi", "uvicorn", "psycopg2", "python-multipart", "argon2-cffi"]
 
 copy app .
 expose 3033 3034

@@ -224,9 +224,11 @@ gradients and avatars from older implementations are not design precedent.
 
 - Public auth routes: `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`,
   and `GET /auth/me`. Registration/login accept form fields `login_hash` and
-  `password_hash`; `users` stores these two hashes, not the plaintext values.
+  `password_hash`. The `users` table stores the login hash and an Argon2id hash
+  of the submitted password digest, with a random salt in the encoded value.
 - The current browser format is SHA-256 of the binary SHA-256 digest of UTF-8 input.
-  It is a prototype credential scheme, not a modern password-storage design.
+  Auth upgrades legacy password records on successful sign-in. Releases used for
+  rollback must support Argon2id once users have upgraded.
   A credential-format change needs an agreed migration and compatible callers.
 - Auth issues random tokens, kept in one process's memory with a default one-hour
   lifetime. Restarting auth invalidates sessions. Multiple auth replicas would

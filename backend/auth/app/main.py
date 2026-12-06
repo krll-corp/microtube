@@ -7,6 +7,8 @@ from uuid import UUID
 
 import psycopg2
 import uvicorn
+from argon2 import PasswordHasher, Type
+from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from microtube_auth import COOKIE_NAME, bearer, check_origin, user_token
@@ -26,6 +28,10 @@ app = FastAPI(dependencies=[Depends(check_origin)])
 internal = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 HANDLE = r"^@?[A-Za-z0-9_]{3,40}$"
 PROFILE_COLUMNS = "channel_id::text, handle, display_name, bio"
+ARGON2ID_PREFIX = "$argon2id$"
+password_hasher = PasswordHasher(time_cost=2, memory_cost=19 * 1024, parallelism=1, type=Type.ID)
+# Bound memory used by password hashing in each auth worker.
+password_lock = Lock()
 
 
 class Credentials(BaseModel):
@@ -54,6 +60,21 @@ def connect():
         user=os.getenv("POSTGRES_USER", "admin"),
         password=os.environ["POSTGRES_PASSWORD"], connect_timeout=5,
     )
+
+
+def hash_password(password_digest):
+    with password_lock:
+        return password_hasher.hash(password_digest)
+
+
+def password_matches(password_digest, stored_hash):
+    if not stored_hash.startswith(ARGON2ID_PREFIX):
+        return secrets.compare_digest(password_digest.encode(), stored_hash.encode())
+    with password_lock:
+        try:
+            return password_hasher.verify(stored_hash, password_digest)
+        except (InvalidHashError, VerificationError):
+            return False
 
 
 def session_user(token, *, renew=False):
@@ -99,13 +120,14 @@ def health():
 @app.post("/auth/register", status_code=201)
 def register(response: Response, data: Registration = Form()):
     handle = (data.handle or "user_" + secrets.token_hex(8)).removeprefix("@").lower()
+    stored_hash = hash_password(data.password_hash)
     try:
         with closing(connect()) as connection:
             with connection:
                 with connection.cursor() as cursor:
                     cursor.execute(
                         "INSERT INTO users (login_hash, password_hash, handle) VALUES (%s, %s, %s)",
-                        (data.login_hash, data.password_hash, handle),
+                        (data.login_hash, stored_hash, handle),
                     )
     except psycopg2.errors.UniqueViolation as error:
         if error.diag.constraint_name == "users_handle_idx":
@@ -120,10 +142,16 @@ def login(response: Response, data: Credentials = Form()):
         with connection.cursor() as cursor:
             cursor.execute("SELECT password_hash FROM users WHERE login_hash = %s", (data.login_hash,))
             row = cursor.fetchone()
-    valid = secrets.compare_digest(row[0] if row else "0" * 64, data.password_hash)
+    stored_hash = row[0] if row else "0" * 64
+    valid = password_matches(data.password_hash, stored_hash)
     if row is None or not valid:
         raise HTTPException(401, "not logged in", headers={"WWW-Authenticate": "Bearer"})
 
+    if not stored_hash.startswith(ARGON2ID_PREFIX):
+        upgraded_hash = hash_password(data.password_hash)
+        with closing(connect()) as connection, connection, connection.cursor() as cursor:
+            cursor.execute("UPDATE users SET password_hash = %s WHERE login_hash = %s AND password_hash = %s",
+                           (upgraded_hash, data.login_hash, stored_hash))
     return start_session(data.login_hash, response)
 
 
