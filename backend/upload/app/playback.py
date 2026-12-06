@@ -42,11 +42,10 @@ def encode_playback(source, target, heights, audio):
         variants.append(f"v:{index}" + (f",a:{index}" if audio else "") + f",name:{height}")
     if audio:
         command += ["-c:a", "aac", "-b:a", "128k", "-ac", "2"]
-    init_name = "%v-init.mp4" if len(heights) > 1 else f"{heights[0]}-init.mp4"
     command += [
         "-f", "hls", "-hls_playlist_type", "vod", "-hls_time", "2",
-        "-hls_segment_type", "fmp4", "-hls_flags", "independent_segments",
-        "-hls_fmp4_init_filename", init_name, "-hls_segment_filename", "%v-%06d.m4s",
+        "-hls_segment_type", "fmp4", "-hls_flags", "independent_segments+single_file",
+        "-hls_segment_filename", "%v.mp4",
         "-master_pl_name", "master.m3u8", "-var_stream_map", " ".join(variants), "%v.m3u8",
     ]
     subprocess.run(command, cwd=target, check=True)

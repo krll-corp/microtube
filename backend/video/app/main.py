@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, FiniteFloat
 from microtube_auth import channel_profiles, require_user, user_token
-from microtube_storage import PLAYBACK_HEIGHTS, find_video, open_video, playback_path
+from microtube_storage import PLAYBACK_HEIGHTS, find_video, inspect_video_parts, playback_path, read_video_manifest
 from feed import pool_page, random_page, refresh_pool
 from thumbnail import read_thumbnail
 from microtube_services import database_options
@@ -334,9 +334,8 @@ def byte_ranges(value, size):
 
 def chunked_response(request, id, path):
     try:
-        with open_video(path) as video:
-            size, stamp, parts, block_size = video.size, video.mtime_ns, video.parts, video.chunk_size
-        info = [part.stat() for part in parts]
+        # The manifest is published after all parts and supplies one validator for every range.
+        size, block_size, chunks, stamp = read_video_manifest(path)
     except (OSError, ValueError):
         raise HTTPException(404, "Video files incomplete or invalid")
     headers = {
@@ -350,6 +349,10 @@ def chunked_response(request, id, path):
     ranges = byte_ranges(requested, size) if requested else [(0, size)]
     needed = {i for start, end in ranges if end > start
               for i in range(start // block_size, (end - 1) // block_size + 1)}
+    try:
+        parts, info = inspect_video_parts(path, size, block_size, needed, complete=len(needed) == chunks)
+    except (OSError, ValueError):
+        raise HTTPException(404, "Video files incomplete or invalid")
     keys = {i: (id, i, stamp, info[i].st_size, info[i].st_mtime_ns) for i in needed}
     cacheable = {i for i in needed if 0 < info[i].st_size <= CACHE_LIMIT}
     if cacheable and request.method != "HEAD":

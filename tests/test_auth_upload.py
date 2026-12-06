@@ -7,7 +7,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request
 
-from support import account, address, client, make_clip, request, upload
+from support import account, address, client, compose, make_clip, request, upload
 
 
 class AuthTests(unittest.TestCase):
@@ -28,6 +28,13 @@ class AuthTests(unittest.TestCase):
     def credentials(self, password=None):
         return {"login_hash": self.login_hash, "password_hash": password or self.password_hash}
 
+    def users_sql(self, sql, *, login_hash=None):
+        return compose(
+            "exec", "-T", "db-users", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "ci", "-d", "users",
+            "-v", f"login_hash={login_hash or self.login_hash}", "-v", f"legacy_hash={self.password_hash}",
+            input=sql, text=True, capture_output=True,
+        ).stdout.strip()
+
     def test_registration_sets_a_session_cookie(self):
         self.auth("me", status=401)
         _, headers = self.register()
@@ -40,6 +47,30 @@ class AuthTests(unittest.TestCase):
     def test_duplicate_registration_is_rejected(self):
         self.register()
         self.register(status=409)
+
+    def test_registration_salts_identical_passwords(self):
+        self.register()
+        other = token_hex(32)
+        self.auth("register", {**self.credentials(), "login_hash": other}, status=201)
+        query = "SELECT password_hash FROM users WHERE login_hash = :'login_hash';"
+        first_hash = self.users_sql(query)
+        second_hash = self.users_sql(query, login_hash=other)
+        self.assertTrue(first_hash.startswith("$argon2id$"))
+        self.assertTrue(second_hash.startswith("$argon2id$"))
+        self.assertNotEqual(first_hash.split("$")[-2], second_hash.split("$")[-2])
+
+    def test_successful_login_upgrades_legacy_password(self):
+        self.users_sql("INSERT INTO users (login_hash, password_hash) VALUES (:'login_hash', :'legacy_hash');")
+        query = "SELECT password_hash FROM users WHERE login_hash = :'login_hash';"
+        self.auth("login", self.credentials(token_hex(32)), status=401)
+        self.assertEqual(self.users_sql(query), self.password_hash)
+
+        self.auth("login", self.credentials())
+        upgraded = self.users_sql(query)
+        self.assertTrue(upgraded.startswith("$argon2id$"))
+        self.assertEqual(json.loads(self.auth("me")[0]), {"login_hash": self.login_hash})
+        self.auth("login", self.credentials())
+        self.assertEqual(self.users_sql(query), upgraded)
 
     def test_channel_search_returns_link_fields(self):
         handle = "channel_" + token_hex(8)
