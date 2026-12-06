@@ -132,8 +132,16 @@ class StorageTests(unittest.TestCase):
             with patch.dict(save.__globals__, VIDEO_STORAGE_DIR=Path(directory).resolve(), CHUNK_SIZE=4):
                 data = b"abcdefghij"
                 self.assertEqual(save("range001", io.BytesIO(data)), len(data))
-                with storage["open_video"](storage["find_video"]("range001")) as source:
+                path = storage["find_video"]("range001")
+                with storage["open_video"](path) as source:
                     source.seek(3)
                     self.assertEqual(source.read(4), b"defg")
                     source.seek(-2, io.SEEK_END)
                     self.assertEqual(source.read(), b"ij")
+
+                (path / "000002").unlink()
+                size, chunk_size, count, _ = storage["read_video_manifest"](path)
+                _, info = storage["inspect_video_parts"](path, size, chunk_size, [0, 1])
+                self.assertEqual(set(info), {0, 1})
+                with self.assertRaises((OSError, ValueError)):
+                    storage["inspect_video_parts"](path, size, chunk_size, range(count), complete=True)

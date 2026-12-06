@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 from pathlib import Path
+from stat import S_ISREG
 from tempfile import mkstemp
 
 VIDEO_STORAGE_DIR = Path(os.getenv("VIDEO_STORAGE_DIR", "/videos")).resolve()
@@ -88,33 +89,47 @@ def save_video(id, source):
         raise
 
 
+def read_video_manifest(path):
+    manifest = path / "manifest.json"
+    if manifest.is_symlink():
+        raise ValueError("Invalid video manifest")
+    with manifest.open("rb") as source:
+        data = json.load(source)
+        stamp = os.fstat(source.fileno()).st_mtime_ns
+    try:
+        size, chunk_size, chunks = (data[key] for key in ("size", "chunk_size", "chunks"))
+    except (KeyError, TypeError) as error:
+        raise ValueError("Invalid video manifest") from error
+    if any(type(value) is not int for value in (size, chunk_size, chunks)):
+        raise ValueError("Invalid video manifest")
+    if size < 0 or chunk_size <= 0 or chunks != (size + chunk_size - 1) // chunk_size:
+        raise ValueError("Invalid video manifest")
+    return size, chunk_size, chunks, stamp
+
+
+def inspect_video_parts(path, size, chunk_size, indexes, *, complete=False):
+    parts = {index: path / f"{index:06d}" for index in indexes}
+    if complete and {part.name for part in path.iterdir() if part.name.isdigit()} != {part.name for part in parts.values()}:
+        raise ValueError("Unexpected video chunks")
+    info = {}
+    for index, part in parts.items():
+        entry = part.lstat()
+        if not S_ISREG(entry.st_mode) or entry.st_size != min(chunk_size, size - index * chunk_size):
+            raise ValueError("Invalid or incomplete video chunk")
+        info[index] = entry
+    return parts, info
+
+
 class VideoFile(io.BufferedIOBase):
     def __init__(self, path):
         super().__init__()
         self.path = Path(path)
         self.position = 0
         if self.path.is_dir():
-            manifest = self.path / "manifest.json"
-            if manifest.is_symlink():
-                raise ValueError("Invalid video manifest")
-            try:
-                data = json.loads(manifest.read_text())
-                self.size, self.chunk_size, chunks = (data[key] for key in ("size", "chunk_size", "chunks"))
-            except (KeyError, TypeError) as error:
-                raise ValueError("Invalid video manifest") from error
-            if any(type(value) is not int for value in (self.size, self.chunk_size, chunks)):
-                raise ValueError("Invalid video manifest")
-            if self.size < 0 or self.chunk_size <= 0 or chunks != (self.size + self.chunk_size - 1) // self.chunk_size:
-                raise ValueError("Invalid video manifest")
-            self.parts = tuple(self.path / f"{index:06d}" for index in range(chunks))
-            if {part.name for part in self.path.iterdir() if part.name.isdigit()} != {part.name for part in self.parts}:
-                raise ValueError("Unexpected video chunks")
-            if any(part.is_symlink() or not part.is_file() for part in self.parts):
-                raise ValueError("Invalid video chunk")
-            stats = [part.stat() for part in self.parts]
-            if any(info.st_size != min(self.chunk_size, self.size - index * self.chunk_size) for index, info in enumerate(stats)):
-                raise ValueError("Incomplete video chunks")
-            self.mtime_ns = max([manifest.stat().st_mtime_ns] + [info.st_mtime_ns for info in stats])
+            self.size, self.chunk_size, chunks, stamp = read_video_manifest(self.path)
+            parts, info = inspect_video_parts(self.path, self.size, self.chunk_size, range(chunks), complete=True)
+            self.parts = tuple(parts.values())
+            self.mtime_ns = max([stamp] + [entry.st_mtime_ns for entry in info.values()])
         else:
             info = self.path.stat()
             self.size = info.st_size

@@ -19,7 +19,7 @@ media = modal.Volume.from_name("microtube-videos", create_if_missing=True, versi
 postgres = modal.Volume.from_name("microtube-postgres", create_if_missing=True, version=2)
 models = modal.Volume.from_name("microtube-models", create_if_missing=True, version=2)
 runtime = (
-    modal.Image.debian_slim(python_version="3.13")
+    modal.Image.from_registry("python:3.13-slim-trixie")
     .pip_install("fastapi", "uvicorn", "python-multipart", "psycopg2-binary", "requests", "httpx", "av")
     .env({"PYTHONPATH": "/app/backend/shared", "POSTGRES_USER": "admin", "AUTH_COOKIE_SECURE": "true",
           "MICROTUBE_MODAL_APP": app.name, "VIDEO_STORAGE_DIR": "/videos"})
@@ -33,6 +33,7 @@ frontend_image = image.run_commands(
     "python /app/frontend/build-js.py /app/frontend",
     "python /app/frontend/main/build-player-assets.py /app/player-assets",
 )
+auth_image = image.pip_install("argon2-cffi")
 upload_worker_image = runtime.apt_install("ffmpeg").add_local_dir(ROOT / "backend", "/app/backend", copy=True)
 
 def cache_model():
@@ -193,7 +194,7 @@ def serve(name):
     return module.app
 
 
-@app.function(**{**cpu, "max_containers": 1, "memory": 128}, name="backend-auth")
+@app.function(**{**cpu, "image": auth_image, "max_containers": 1, "memory": 128}, name="backend-auth")
 @modal.asgi_app()
 def backend_auth():
     return serve("auth")
@@ -364,7 +365,7 @@ def frontend():
         types = {".m3u8": "application/vnd.apple.mpegurl", ".mp4": "video/mp4", ".m4s": "video/iso.segment"}
         if len(prefix) != 2 or not re.fullmatch(r"[A-Za-z0-9_-]{8}", prefix + suffix):
             raise HTTPException(404)
-        if not re.fullmatch(r"(?:master|720|1080|2160)\.m3u8|(?:720|1080|2160)-(?:init\.mp4|[0-9]+\.m4s)", name):
+        if not re.fullmatch(r"(?:master|720|1080|2160)\.m3u8|(?:720|1080|2160)(?:\.mp4|-(?:init\.mp4|[0-9]+\.m4s))", name):
             raise HTTPException(404)
         path = playback_path(prefix + suffix) / name
         return PlaybackFile(path, media_type=types[path.suffix], headers={"Cache-Control": "public, max-age=3600"})

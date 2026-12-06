@@ -1,3 +1,4 @@
+import re
 import unittest
 from hashlib import sha256
 from time import monotonic, sleep
@@ -147,7 +148,7 @@ class BrowserTests(unittest.TestCase):
             "document.querySelector('video').videoHeight === 1080 && document.querySelector('video').currentTime > 0",
         )
 
-    def test_single_hls_variant_has_an_init_file(self):
+    def test_single_hls_variant_serves_packed_byte_ranges(self):
         clip = compose(
             "exec", "-T", "backend-upload", "ffmpeg", "-loglevel", "error",
             "-f", "lavfi", "-i", "color=s=1280x720:r=8", "-t", "1",
@@ -159,10 +160,21 @@ class BrowserTests(unittest.TestCase):
         playlist = address("main") + variant["url"]
         response = self.context.request.get(playlist)
         self.assertEqual(response.status, 200)
-        self.assertIn('#EXT-X-MAP:URI="720-init.mp4"', response.text())
-        init = self.context.request.get(playlist.rsplit("/", 1)[0] + "/720-init.mp4")
-        self.assertEqual(init.status, 200)
+        content = response.text()
+        init_range = re.search(r'#EXT-X-MAP:URI="720\.mp4",BYTERANGE="(\d+)@0"', content)
+        part_range = re.search(r"#EXT-X-BYTERANGE:(\d+)@(\d+)\n720\.mp4", content)
+        self.assertIsNotNone(init_range)
+        self.assertIsNotNone(part_range)
+        packed = playlist.rsplit("/", 1)[0] + "/720.mp4"
+        init_size = int(init_range[1])
+        init = self.context.request.get(packed, headers={"Range": f"bytes=0-{init_size - 1}"})
+        self.assertEqual(init.status, 206)
         self.assertEqual(init.body()[4:8], b"ftyp")
+        size, offset = map(int, part_range.groups())
+        part = self.context.request.get(packed, headers={"Range": f"bytes={offset}-{offset + size - 1}"})
+        self.assertEqual(part.status, 206)
+        self.assertEqual(len(part.body()), size)
+        self.assertIn(b"moof", part.body())
 
     def test_catalog_card_opens_watch_page(self):
         title = "Browser fixture"
