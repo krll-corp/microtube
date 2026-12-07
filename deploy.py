@@ -5,6 +5,7 @@ import logging
 import os
 import re
 from http.cookiejar import CookieJar, DefaultCookiePolicy
+from ipaddress import ip_address
 from pathlib import Path
 import secrets
 import subprocess
@@ -104,18 +105,26 @@ class Database:
         tunnel = self.forwarding.__enter__()
         self.host, self.port = tunnel.tcp_socket
         key, certificate = "/tmp/server.key", "/tmp/server.crt"
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key,
-                        "-out", certificate, "-days", "365", "-subj", "/CN=" + self.host],
+        key_algorithm = "ML-DSA-65" if pg18 else "rsa:2048"
+        try:
+            ip_address(self.host)
+        except ValueError:
+            san = "DNS:" + self.host
+        else:
+            san = "IP:" + self.host
+        subprocess.run(["openssl", "req", "-x509", "-newkey", key_algorithm, "-nodes", "-keyout", key,
+                        "-out", certificate, "-days", "365", "-subj", "/CN=" + self.host,
+                        "-addext", "subjectAltName=" + san],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         subprocess.run(["chown", "postgres:postgres", key, certificate], check=True)
         Path(key).chmod(0o600)
         (self.directory / "pg_hba.conf").write_text(
             "local all all trust\nhostssl all all all scram-sha-256\nhostnossl all all all reject\n"
         )
-        tls_groups = " -c ssl_groups='X25519MLKEM768:X25519:prime256v1'" if pg18 else ""
+        tls_options = " -c ssl_min_protocol_version=TLSv1.3 -c ssl_groups=X25519MLKEM768" if pg18 else ""
         subprocess.run([*self.pg, "pg_ctl", "-D", str(self.directory), "-l", "/tmp/postgres.log", "-w", "start",
                         "-o", f"-c listen_addresses='*' -c shared_buffers=32MB -c max_connections=40 "
-                              f"-c ssl=on -c ssl_cert_file={certificate} -c ssl_key_file={key}{tls_groups}"], check=True)
+                              f"-c ssl=on -c ssl_cert_file={certificate} -c ssl_key_file={key}{tls_options}"], check=True)
         exists = subprocess.run([*self.pg, "psql", "-U", "admin", "-At", "-v", f"name={self.name}",
                                  "-v", "ON_ERROR_STOP=1", "postgres"],
                                 input="SELECT 1 FROM pg_database WHERE datname = :'name';",
@@ -132,7 +141,11 @@ class Database:
 
     @modal.method()
     def ready(self):
-        return {"host": self.host, "port": self.port, "certificate": Path("/tmp/server.crt").read_text()}
+        options = {"host": self.host, "port": self.port, "certificate": Path("/tmp/server.crt").read_text()}
+        if os.environ["PG_MAJOR"] == "18":
+            # libpq's SCRAM-PLUS needs a digest associated with the certificate signature.
+            options["channel_binding"] = "disable"
+        return options
 
     @modal.method()
     def flush(self):
