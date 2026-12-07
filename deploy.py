@@ -16,7 +16,9 @@ ROOT = Path(__file__).resolve().parent if modal.is_local() else Path("/app")
 app = modal.App("microtube")
 credentials = modal.Secret.from_name("microtube", required_keys=["POSTGRES_PASSWORD", "MICROTUBE_SERVICE_TOKEN"])
 media = modal.Volume.from_name("microtube-videos", create_if_missing=True, version=2)
-postgres = modal.Volume.from_name("microtube-postgres", create_if_missing=True, version=2)
+postgres18_volume = os.getenv("MICROTUBE_POSTGRES18_VOLUME")
+postgres = modal.Volume.from_name(postgres18_volume or "microtube-postgres",
+                                  create_if_missing=not postgres18_volume, version=2)
 models = modal.Volume.from_name("microtube-models", create_if_missing=True, version=2)
 runtime = (
     modal.Image.from_registry("python:3.13-slim-trixie")
@@ -46,12 +48,16 @@ gpu_image = (
     runtime.pip_install("torch", "torchvision", index_url="https://download.pytorch.org/whl/cu128")
     .pip_install("transformers", "accelerate", "pillow")
     .run_function(cache_model, volumes={"/root/.cache/huggingface": models})
-    .env({"HF_HUB_OFFLINE": "1"})
+    .env({"HF_HUB_OFFLINE": "1", "USE_HUB_KERNELS": "0"})
     .add_local_dir(ROOT / "backend", "/app/backend", copy=True)
 )
-pg_image = modal.Image.from_registry("pgvector/pgvector:pg16", add_python="3.13").entrypoint([]).add_local_dir(
+pg_tag = "0.8.7-pg18-trixie" if postgres18_volume else "pg16"
+pg_image = modal.Image.from_registry(f"pgvector/pgvector:{pg_tag}", add_python="3.13").entrypoint([]).add_local_dir(
     ROOT / "db", "/app/db", copy=True,
 )
+if postgres18_volume:
+    # Database containers resolve the same named volume when they commit.
+    pg_image = pg_image.env({"MICROTUBE_POSTGRES18_VOLUME": postgres18_volume})
 cpu = dict(image=image, secrets=[credentials], cpu=0.125, memory=256,
            min_containers=0, max_containers=4, scaledown_window=600, timeout=3600)
 upload_worker = {**cpu, "image": upload_worker_image, "cpu": 2, "memory": 4096,
@@ -71,11 +77,20 @@ class Database:
     def start(self):
         if self.name not in ("videos", "users"):
             raise ValueError("Unknown database")
-        self.directory = Path("/data") / self.name
+        pg18 = os.environ["PG_MAJOR"] == "18"
+        migrated_root = Path("/data/pg18")
+        if not pg18 and (migrated_root / "migration.json").is_file():
+            raise RuntimeError("Set MICROTUBE_POSTGRES18_VOLUME to use the migrated PostgreSQL 18 data")
+        data_root = migrated_root if pg18 else Path("/data")
+        self.directory = data_root / self.name
+        version_file = self.directory / "PG_VERSION"
+        if pg18 and (not (data_root / "migration.json").is_file() or
+                     not version_file.is_file() or version_file.read_text().strip() != "18"):
+            raise RuntimeError("The selected volume must contain a completed PostgreSQL 18 migration")
         self.directory.mkdir(exist_ok=True)
         subprocess.run(["chown", "postgres:postgres", str(self.directory)], check=True)
         self.pg = ["runuser", "-u", "postgres", "--"]
-        if not (self.directory / "PG_VERSION").exists():
+        if not version_file.exists():
             password = Path("/tmp/postgres-password")
             password.write_text(os.environ["POSTGRES_PASSWORD"])
             password.chmod(0o600)
@@ -97,14 +112,17 @@ class Database:
         (self.directory / "pg_hba.conf").write_text(
             "local all all trust\nhostssl all all all scram-sha-256\nhostnossl all all all reject\n"
         )
+        tls_groups = " -c ssl_groups='X25519MLKEM768:X25519:prime256v1'" if pg18 else ""
         subprocess.run([*self.pg, "pg_ctl", "-D", str(self.directory), "-l", "/tmp/postgres.log", "-w", "start",
                         "-o", f"-c listen_addresses='*' -c shared_buffers=32MB -c max_connections=40 "
-                              f"-c ssl=on -c ssl_cert_file={certificate} -c ssl_key_file={key}"], check=True)
+                              f"-c ssl=on -c ssl_cert_file={certificate} -c ssl_key_file={key}{tls_groups}"], check=True)
         exists = subprocess.run([*self.pg, "psql", "-U", "admin", "-At", "-v", f"name={self.name}",
                                  "-v", "ON_ERROR_STOP=1", "postgres"],
                                 input="SELECT 1 FROM pg_database WHERE datname = :'name';",
                                 check=True, capture_output=True, text=True).stdout.strip()
         if not exists:
+            if pg18:
+                raise RuntimeError(f"The migrated PostgreSQL 18 cluster is missing the {self.name} database")
             subprocess.run([*self.pg, "createdb", "-U", "admin", self.name], check=True)
         for schema in sorted((Path("/app/db") / self.name).glob("*.sql")):
             subprocess.run([*self.pg, "psql", "-U", "admin", "-d", self.name,
