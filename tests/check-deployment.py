@@ -63,6 +63,9 @@ def check_http(url, expected_digest):
             raise RuntimeError(f"Unexpected HTML at {path}")
     get(url + "/upload/", "text/html", final_url=url + "/auth/")
     get(url + "/shared/base.css", "text/css")
+    for name, media_type in (("favicon.ico", "image/x-icon"), ("apple-touch-icon.png", "image/png")):
+        if get(url + "/" + name, media_type) != (ROOT / "frontend/shared/icons" / name).read_bytes():
+            raise RuntimeError(f"The frontend is serving a different {name}")
     get(url + "/.well-known/security.txt", "text/plain")
     get(url + "/humans.txt", "text/plain")
     manifest = json.loads(get(url + "/manifest.webmanifest", "application/manifest+json"))

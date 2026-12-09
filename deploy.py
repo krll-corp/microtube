@@ -405,6 +405,14 @@ def frontend():
     def script():
         return FileResponse("/app/frontend/main/app/app.js", media_type="text/javascript")
 
+    @web.api_route("/favicon.ico", methods=["GET", "HEAD"])
+    def favicon():
+        return FileResponse(ROOT / "frontend/shared/icons/favicon.ico", media_type="image/x-icon")
+
+    @web.api_route("/apple-touch-icon.png", methods=["GET", "HEAD"])
+    def apple_touch_icon():
+        return FileResponse(ROOT / "frontend/shared/icons/apple-touch-icon.png", media_type="image/png")
+
     @web.api_route("/humans.txt", methods=["GET", "HEAD"])
     def humans_txt():
         return FileResponse(ROOT / "frontend/main/app/humans.txt", media_type="text/plain")
