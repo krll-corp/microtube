@@ -1,7 +1,8 @@
+import asyncio
 import os
 import secrets
 import time
-from contextlib import closing
+from contextlib import asynccontextmanager, closing, suppress
 from threading import Lock, Thread
 from uuid import UUID
 
@@ -9,10 +10,12 @@ import psycopg2
 import uvicorn
 from argon2 import PasswordHasher, Type
 from argon2.exceptions import InvalidHashError, VerificationError
-from fastapi import Depends, FastAPI, Form, HTTPException, Query, Response
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from microtube_auth import COOKIE_NAME, bearer, check_origin, user_token
 from microtube_services import database_options
+from rate_limit import limit_attempt, limit_login_from_ip, prune_attempts
 
 TOKEN_TTL = int(os.getenv("AUTH_TOKEN_TTL_SECONDS", "3600"))
 if TOKEN_TTL <= 0:
@@ -24,14 +27,42 @@ if os.getenv("MICROTUBE_MODAL_APP"):
     tokens = modal.Dict.from_name("microtube-sessions", create_if_missing=True)
     session_time = time.time
 token_lock = Lock()
-app = FastAPI(dependencies=[Depends(check_origin)])
-internal = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 HANDLE = r"^@?[A-Za-z0-9_]{3,40}$"
 PROFILE_COLUMNS = "channel_id::text, handle, display_name, bio"
 ARGON2ID_PREFIX = "$argon2id$"
 password_hasher = PasswordHasher(time_cost=2, memory_cost=19 * 1024, parallelism=1, type=Type.ID)
 # Bound memory used by password hashing in each auth worker.
 password_lock = Lock()
+
+
+def prune_expired():
+    prune_attempts()
+    if isinstance(tokens, dict):
+        with token_lock:
+            now = session_time()
+            for token in [key for key, session in tokens.items() if session["expires_at"] <= now]:
+                del tokens[token]
+
+
+async def cleanup():
+    while True:
+        await asyncio.sleep(60)
+        await run_in_threadpool(prune_expired)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    task = asyncio.create_task(cleanup())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+app = FastAPI(lifespan=lifespan, dependencies=[Depends(check_origin)])
+internal = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
 class Credentials(BaseModel):
@@ -102,12 +133,7 @@ def set_session_cookie(response, token):
 def start_session(login_hash, response):
     token = secrets.token_urlsafe(32)
     with token_lock:
-        now = session_time()
-        for key in list(tokens.keys()):
-            session = tokens.get(key)
-            if session is not None and session["expires_at"] <= now:
-                tokens.pop(key, None)
-        tokens[token] = {"login_hash": login_hash, "expires_at": now + TOKEN_TTL}
+        tokens[token] = {"login_hash": login_hash, "expires_at": session_time() + TOKEN_TTL}
     set_session_cookie(response, token)
     return {"token": token, "expires_in": TOKEN_TTL}
 
@@ -119,6 +145,7 @@ def health():
 
 @app.post("/auth/register", status_code=201)
 def register(response: Response, data: Registration = Form()):
+    limit_attempt("register", data.login_hash)
     handle = (data.handle or "user_" + secrets.token_hex(8)).removeprefix("@").lower()
     stored_hash = hash_password(data.password_hash)
     try:
@@ -137,7 +164,9 @@ def register(response: Response, data: Registration = Form()):
 
 
 @app.post("/auth/login")
-def login(response: Response, data: Credentials = Form()):
+def login(request: Request, response: Response, data: Credentials = Form()):
+    limit_login_from_ip(request)
+    limit_attempt("login", data.login_hash)
     with closing(connect()) as connection:
         with connection.cursor() as cursor:
             cursor.execute("SELECT password_hash FROM users WHERE login_hash = %s", (data.login_hash,))
@@ -233,4 +262,4 @@ def user(token=Depends(bearer)):
 if __name__ == "__main__":
     # Both listeners share the same token dictionary in one process.
     Thread(target=uvicorn.run, args=(internal,), kwargs={"host": "0.0.0.0", "port": 3034}, daemon=True).start()
-    uvicorn.run(app, host="0.0.0.0", port=3033)
+    uvicorn.run(app, host="0.0.0.0", port=3033, proxy_headers=False)

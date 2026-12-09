@@ -186,8 +186,8 @@ def serve(name):
     from fastapi.responses import JSONResponse
 
     module = load_service(name)
-    if name in ("auth", "video"):
-        Database(name="users" if name == "auth" else "videos").ready.remote()
+    if name == "video":
+        Database(name="videos").ready.remote()
     if name == "auth":
         module.app.mount("/", module.internal)
     if name == "upload":
@@ -199,6 +199,8 @@ def serve(name):
     async def internal_request(request: Request, call_next):
         if not secrets.compare_digest(request.headers.get("X-Microtube-Service", ""), os.environ["MICROTUBE_SERVICE_TOKEN"]):
             return JSONResponse({"detail": "Internal service"}, status_code=403)
+        if name == "auth":
+            request.state.auth_client_ip = request.headers.get("x-microtube-client-ip")
         request.scope["scheme"] = "https"
         host = request.headers.get("X-Microtube-Host")
         if host:
@@ -346,6 +348,8 @@ def frontend():
         headers.update(service_headers())
         headers.pop("connection", None)
         headers["X-Microtube-Host"] = headers.pop("host")
+        if service == "backend-auth":
+            headers["x-microtube-client-ip"] = request.client.host if request.client else ""
         try:
             return await client.send(client.build_request(
                 request.method, target, params=request.query_params,
