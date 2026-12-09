@@ -145,10 +145,13 @@
                         401: "Incorrect username or password.",
                         403: "Request rejected. Reload the page and try again.",
                         409: "This username is already taken.",
-                        422: "Check your username and password."
+                        422: "Check your username and password.",
+                        429: action === "register"
+                            ? "Too many attempts. Try again in 15 minutes."
+                            : "Too many attempts. Try again in 5 minutes."
                     };
                     const conflict = response.status === 409 ? await response.json().catch(() => ({})) : {};
-                    const error = new Error(conflict.detail || errors[response.status] || "Authentication service unavailable. Please try again.");
+                    const error = new Error(conflict?.detail || errors[response.status] || "Authentication service unavailable. Please try again.");
                     error.status = response.status;
                     throw error;
                 }
