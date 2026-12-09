@@ -65,7 +65,7 @@ upload_worker = {**cpu, "image": upload_worker_image, "cpu": 2, "memory": 4096,
                  "max_containers": 1, "timeout": 86400, "scaledown_window": 60}
 gpu = dict(image=gpu_image, secrets=[credentials], gpu=os.getenv("MICROTUBE_GPU", "T4"),
            cpu=2, memory=4096, min_containers=0, max_containers=2, timeout=600, startup_timeout=1200,
-           scaledown_window=60, volumes={"/videos": media.with_mount_options(read_only=True),
+           scaledown_window=2, volumes={"/videos": media.with_mount_options(read_only=True),
                                         "/root/.cache/huggingface": models.with_mount_options(read_only=True)})
 
 
@@ -204,7 +204,7 @@ def serve(name):
         if host:
             request.scope["headers"] = [(key, value) for key, value in request.scope["headers"] if key != b"host"]
             request.scope["headers"].append((b"host", host.encode("ascii")))
-        video_files = name == "video" and request.url.path != "/progress"
+        video_files = name == "video" and request.url.path not in ("/progress", "/sitemap.xml")
         if video_files or name == "ai/video":
             await media.reload.aio()
         response = await call_next(request)
@@ -303,7 +303,7 @@ def backend_indexing():
 def frontend():
     import httpx
     from fastapi import FastAPI, HTTPException, Request
-    from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
+    from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, StreamingResponse
     from fastapi.staticfiles import StaticFiles
     from starlette.background import BackgroundTask
     from microtube_services import service_headers, service_url
@@ -404,6 +404,26 @@ def frontend():
     @web.get("/app.js")
     def script():
         return FileResponse("/app/frontend/main/app/app.js", media_type="text/javascript")
+
+    @web.api_route("/humans.txt", methods=["GET", "HEAD"])
+    def humans_txt():
+        return FileResponse(ROOT / "frontend/main/app/humans.txt", media_type="text/plain")
+
+    @web.api_route("/manifest.webmanifest", methods=["GET", "HEAD"])
+    def manifest():
+        return FileResponse(ROOT / "frontend/main/app/manifest.webmanifest", media_type="application/manifest+json")
+
+    @web.api_route("/robots.txt", methods=["GET", "HEAD"])
+    def robots(request: Request):
+        return PlainTextResponse(f"User-agent: *\nDisallow:\n\nSitemap: {request.base_url}sitemap.xml\n")
+
+    @web.api_route("/sitemap.xml", methods=["GET", "HEAD"])
+    async def sitemap(request: Request):
+        return await proxy(request, "backend-video", "/sitemap.xml")
+
+    @web.api_route("/.well-known/security.txt", methods=["GET", "HEAD"])
+    def security_txt():
+        return FileResponse(ROOT / "frontend/main/app/.well-known/security.txt", media_type="text/plain")
 
     @web.get("/")
     @web.get("/{page}/")

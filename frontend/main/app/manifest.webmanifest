@@ -1,0 +1,5 @@
+{
+    "name": "microtube",
+    "start_url": "/",
+    "display": "standalone"
+}

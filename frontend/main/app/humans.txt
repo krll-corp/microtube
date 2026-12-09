@@ -1,0 +1,9 @@
+/* TEAM */
+Pavlo Boichenko — Video/API Service, team lead
+Semantic search, MP4 uploads, metadata, and the watch page API.
+
+Kyryll Kochkin — Search/Recommender Service, technical lead
+Embeddings, cosine similarity, and recommendations.
+
+Julia Pavlenko — Frontend and integration, Scrum Master
+Home page, search, video player, and API integration.

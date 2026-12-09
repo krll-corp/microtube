@@ -7,8 +7,9 @@ from email import policy
 from email.parser import BytesParser
 from pathlib import Path
 from unittest.mock import patch
+from xml.etree.ElementTree import fromstring
 
-from support import account, client, compose, make_clip, request, upload
+from support import account, address, client, compose, make_clip, request, upload
 
 
 class VideoTests(unittest.TestCase):
@@ -16,7 +17,8 @@ class VideoTests(unittest.TestCase):
     def setUpClass(cls):
         creator = account()
         cls.clip = make_clip(2)
-        cls.video = upload(creator, "Range test clip", cls.clip, tags="second first")
+        cls.description = "Відео <1> & кадр"
+        cls.video = upload(creator, "Range test clip", cls.clip, description=cls.description, tags="second first")
         upload(creator, "Catalog pagination clip", cls.clip)
         cls.url = f"/api/video/videos?id={cls.video['id']}"
 
@@ -121,6 +123,24 @@ class VideoTests(unittest.TestCase):
         self.assertEqual(page["next_after"], first_id)
         second = json.loads(self.get(f"{path}&after={first_id}")[0])
         self.assertEqual(second["items"], expected[1:])
+
+    def test_sitemap_lists_public_watch_urls_and_video_details(self):
+        origin = address("main")
+        robots, _ = self.get("/robots.txt")
+        self.assertIn(f"Sitemap: {origin}/sitemap.xml".encode(), robots)
+        self.get("/.well-known/change-password", status=404)
+
+        body, headers = self.get("/sitemap.xml")
+        self.assertEqual(headers.get_content_type(), "application/xml")
+        namespaces = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9",
+                      "v": "http://www.google.com/schemas/sitemap-video/1.1"}
+        entries = {entry.findtext("s:loc", namespaces=namespaces): entry
+                   for entry in fromstring(body).findall("s:url", namespaces)}
+        self.assertIn(origin + "/", entries)
+        video_id = self.video["id"]
+        entry = entries[f"{origin}/?video={video_id}"]
+        self.assertEqual(entry.findtext("v:video/v:description", namespaces=namespaces), self.description)
+        self.assertEqual(entry.findtext("v:video/v:content_loc", namespaces=namespaces), origin + self.url)
 
 
 class StorageTests(unittest.TestCase):

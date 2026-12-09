@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, FiniteFloat
 from microtube_auth import channel_profiles, require_user, user_token
 from microtube_storage import PLAYBACK_HEIGHTS, find_video, inspect_video_parts, playback_path, read_video_manifest
 from feed import pool_page, random_page, refresh_pool
+from sitemap import SITEMAP_PAGE_SIZE, sitemap_index, video_sitemap
 from thumbnail import read_thumbnail
 from microtube_services import database_options
 
@@ -82,6 +83,28 @@ def catalog(
         "items": video_cards(rows[:limit]),
         "next_after": rows[limit - 1][0] if len(rows) > limit else None,
     }
+
+
+@app.api_route("/sitemap.xml", methods=["GET", "HEAD"], include_in_schema=False)
+def sitemap(request: Request, page: int = Query(default=0, ge=0, le=50000)):
+    origin = str(request.base_url)
+    id_pattern = r"^[A-Za-z0-9_-]{8}$"
+    offset = max(0, page - 1) * SITEMAP_PAGE_SIZE
+    with closing(connect()) as connection, connection.cursor() as cursor:
+        if page == 0:
+            cursor.execute("SELECT count(*) FROM videos WHERE hash ~ %s", (id_pattern,))
+            pages = (cursor.fetchone()[0] + SITEMAP_PAGE_SIZE - 1) // SITEMAP_PAGE_SIZE
+            if pages > 1:
+                return sitemap_index(origin, pages)
+        cursor.execute(
+            "SELECT hash, left(metadata->>'title', 2048), left(metadata->>'description', 2048), "
+            "metadata->'duration_seconds' FROM videos WHERE hash ~ %s ORDER BY hash LIMIT %s OFFSET %s",
+            (id_pattern, SITEMAP_PAGE_SIZE, offset),
+        )
+        rows = cursor.fetchall()
+    if offset and not rows:
+        raise HTTPException(404)
+    return video_sitemap(origin, rows, include_home=offset == 0)
 
 
 @app.post("/history", status_code=204)
