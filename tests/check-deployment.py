@@ -63,6 +63,14 @@ def check_http(url, expected_digest):
             raise RuntimeError(f"Unexpected HTML at {path}")
     get(url + "/upload/", "text/html", final_url=url + "/auth/")
     get(url + "/shared/base.css", "text/css")
+    get(url + "/.well-known/security.txt", "text/plain")
+    get(url + "/humans.txt", "text/plain")
+    manifest = json.loads(get(url + "/manifest.webmanifest", "application/manifest+json"))
+    if manifest.get("name") != "microtube" or manifest.get("start_url") != "/":
+        raise RuntimeError("Unexpected MicroTube web app manifest")
+    if f"Sitemap: {url}/sitemap.xml".encode() not in get(url + "/robots.txt", "text/plain"):
+        raise RuntimeError("robots.txt does not point to the public sitemap")
+    get(url + "/sitemap.xml", "application/xml")
     script = get(url + "/app.js", "text/javascript")
     if sha256(script).digest() != expected_digest:
         raise RuntimeError("The frontend is serving a different app.js")

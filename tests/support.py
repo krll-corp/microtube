@@ -89,10 +89,11 @@ def account(username=None, password="ci-password"):
     return opener
 
 
-def upload(opener, title, clip, *, tags="", key=None):
+def upload(opener, title, clip, *, description="", tags="", key=None):
     boundary = uuid4().hex
     body = (
         f'--{boundary}\r\nContent-Disposition: form-data; name="title"\r\n\r\n{title}\r\n'
+        f'--{boundary}\r\nContent-Disposition: form-data; name="description"\r\n\r\n{description}\r\n'
         f'--{boundary}\r\nContent-Disposition: form-data; name="tags"\r\n\r\n{tags}\r\n'
         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="test.mp4"\r\n'
         "Content-Type: video/mp4\r\n\r\n"
