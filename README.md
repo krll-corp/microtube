@@ -6,6 +6,8 @@ playback, authenticated uploads and a personalized home feed.
 
 ---
 
+The project may be deployed here: https://krll-corp--microtube-frontend.us-east.modal.run
+
 ![main page render](assets/main-page.png)
 
 The renders are design targets for the pixel-style interface. The header offers
