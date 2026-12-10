@@ -71,7 +71,8 @@ The main frontend serves the team credits at `/humans.txt` and links to the web
 app manifest at `/manifest.webmanifest`, which starts at Home. `/robots.txt`
 points to `/sitemap.xml`. The sitemap lists Home and public watch pages from the
 video catalog and includes video metadata when the title and description are
-available. Larger catalogs use a sitemap index.
+available. Larger catalogs use a sitemap index. Home carries the Google Search
+Console verification meta tag for the Modal address; keep it to retain access.
 
 ## Using MicroTube
 
