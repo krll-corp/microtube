@@ -126,11 +126,50 @@ class AuthTests(unittest.TestCase):
         new_password = token_hex(32)
         change = {"current_password_hash": self.password_hash, "new_password_hash": new_password}
         self.auth("password/change", {**change, "current_password_hash": token_hex(32)}, status=400)
-        self.auth("password/change", change)
+        pending, _ = self.auth("password/change", change, status=202)
+        self.auth("me")
+        self.auth("login", self.credentials(new_password), status=401)
+        code = registration_code(self.login_hash + "@example.invalid", subject="Confirm your MicroTube password change")
+        fields = {**json.loads(pending), "code": code}
+        self.auth("password/change/verify", {**fields, "code": f"{(int(code) + 1) % 1_000_000:06d}"}, status=400)
+        self.auth("password/change/verify", fields)
         for token in (first, second):
             self.auth("refresh", {}, status=401, headers={"Authorization": f"Bearer {token}"})
         self.auth("login", self.credentials(), status=401)
         self.auth("login", self.credentials(new_password))
+
+    def test_password_reset_requires_a_verified_address(self):
+        self.register()
+        self.users_sql("UPDATE users SET email_verified = FALSE WHERE login_hash = :'login_hash';")
+        self.auth("password/change", {"current_password_hash": self.password_hash, "new_password_hash": token_hex(32)},
+                  status=400)
+        self.opener = client()
+        for email in (self.login_hash + "@example.invalid", "missing-" + token_hex(8) + "@example.invalid"):
+            body, headers = self.auth("password/reset", {"email": email}, status=202)
+            self.assertRegex(json.loads(body)["verification_id"], r"^[a-f0-9]{32}$")
+            self.assertNotIn("Set-Cookie", headers)
+        query = "SELECT count(*) FROM pending_email_verifications WHERE login_hash = :'login_hash' AND purpose = 'reset';"
+        self.assertEqual(self.users_sql(query), "0")
+
+    def test_password_reset_consumes_the_code_and_revokes_sessions(self):
+        old_session = json.loads(self.register()[0])["token"]
+        self.opener = client()
+        email = self.login_hash + "@example.invalid"
+        body, _ = self.auth("password/reset", {"email": email.upper()}, status=202)
+        deadline = monotonic() + 10
+        while (code := registration_code(email, subject="Reset your MicroTube password")) is None and monotonic() < deadline:
+            sleep(0.1)
+        self.assertIsNotNone(code)
+        replacement = token_hex(32)
+        fields = {**json.loads(body), "code": code, "new_password_hash": replacement}
+        self.auth("password/reset/verify", {**fields, "code": f"{(int(code) + 1) % 1_000_000:06d}"}, status=400)
+        _, headers = self.auth("password/reset/verify", fields)
+        self.assertNotIn("Set-Cookie", headers)
+        self.auth("password/reset/verify", fields, status=400)
+        self.auth("me", status=401)
+        self.auth("me", status=401, headers={"Authorization": f"Bearer {old_session}"})
+        self.auth("login", self.credentials(), status=401)
+        self.auth("login", self.credentials(replacement))
 
     def test_email_changes_only_after_owner_confirms_code(self):
         self.register()

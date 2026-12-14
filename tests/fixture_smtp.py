@@ -25,7 +25,7 @@ class SMTP:
 
     def send_message(self, message):
         assert self.sender and message["From"].addresses[0].addr_spec == self.sender
-        mail = {"to": message["To"].addresses[0].addr_spec, "text": message.get_content()}
+        mail = {"to": message["To"].addresses[0].addr_spec, "subject": message["Subject"], "text": message.get_content()}
         request = Request("http://backend-ai-text:4001/emails", data=json.dumps(mail).encode(),
                           headers={"Content-Type": "application/json"})
         with urlopen(request, timeout=5):

@@ -7,9 +7,24 @@
     margin: 0 0 32px;
 }
 
-.auth-page form {
+.auth-page form, #reset-password-fields {
     display: grid;
     gap: 24px;
+}
+
+#forgot-password {
+    justify-self: start;
+    background: transparent;
+    border: 0;
+    padding: 4px 0;
+    text-decoration: underline;
+}
+
+#reset-password-fields {
+    border: 0;
+    padding: 0;
+    margin: 0;
+    min-width: 0;
 }
 
 #account-settings {

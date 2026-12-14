@@ -10,13 +10,13 @@ import psycopg2
 import uvicorn
 from argon2 import PasswordHasher, Type
 from argon2.exceptions import InvalidHashError, VerificationError
-from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, Form, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from microtube_auth import COOKIE_NAME, bearer, check_origin, user_token
 from microtube_services import database_options
 from rate_limit import limit_attempt, limit_ip_attempt, prune_attempts
-from registration_email import CODE_TTL_MINUTES, code_digest, send_code
+from registration_email import CODE_TTL_MINUTES, code_digest, send_code, send_email
 
 TOKEN_TTL = int(os.getenv("AUTH_TOKEN_TTL_SECONDS", "3600"))
 if TOKEN_TTL <= 0:
@@ -87,7 +87,7 @@ class RegistrationCode(EmailCode):
     registration_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
-class EmailChangeCode(EmailCode):
+class VerificationCode(EmailCode):
     verification_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
@@ -98,6 +98,14 @@ class EmailChange(BaseModel):
 
 class PasswordChange(BaseModel):
     current_password_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    new_password_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class PasswordResetRequest(BaseModel):
+    email: str = Field(max_length=254, pattern=EMAIL)
+
+
+class PasswordReset(VerificationCode):
     new_password_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
@@ -172,10 +180,10 @@ def health():
     return {"status": "ok"}
 
 
-def prepare_email_code(email):
+def prepare_email_code(email, *, rate_limit="register_email"):
     if not os.getenv("GMAIL_ADDRESS", "").strip() or not os.getenv("GMAIL_APP_PASSWORD", "").strip():
         raise HTTPException(503, "Email verification is unavailable.")
-    limit_attempt("register_email", code_digest("email", email))
+    limit_attempt(rate_limit, code_digest("email", email))
     return secrets.token_hex(16), f"{secrets.randbelow(1_000_000):06d}"
 
 
@@ -277,27 +285,103 @@ def limit_password_check(request, token):
 
 
 def lock_account(cursor, login_hash, token):
-    cursor.execute("SELECT password_hash FROM users WHERE login_hash = %s FOR UPDATE", (login_hash,))
+    cursor.execute("SELECT password_hash, email, email_verified FROM users WHERE login_hash = %s FOR UPDATE", (login_hash,))
     row = cursor.fetchone()
     if row is None or session_user(token) != login_hash:
         raise HTTPException(401, "not logged in")
-    return row[0]
+    return row
 
 
-@app.post("/auth/password/change")
+def update_password(cursor, login_hash, password_hash):
+    cursor.execute("UPDATE users SET password_hash = %s WHERE login_hash = %s",
+                   (password_hash, login_hash))
+    cursor.execute("DELETE FROM pending_email_verifications "
+                   "WHERE login_hash = %s AND purpose IN ('change', 'password_change', 'reset')",
+                   (login_hash,))
+    # Revoke sessions before releasing the credential row lock.
+    with token_lock:
+        session_versions[login_hash] = secrets.token_hex(16)
+
+
+@app.post("/auth/password/change", status_code=202)
 def change_password(request: Request, response: Response, data: PasswordChange = Form(), token=Depends(user_token)):
     login_hash = limit_password_check(request, token)
     with closing(connect()) as connection, connection, connection.cursor() as cursor:
-        if not password_matches(data.current_password_hash, lock_account(cursor, login_hash, token)):
+        current_hash, email, verified = lock_account(cursor, login_hash, token)
+        if not password_matches(data.current_password_hash, current_hash):
             raise HTTPException(400, "Incorrect current password.")
-        cursor.execute("UPDATE users SET password_hash = %s WHERE login_hash = %s",
-                       (hash_password(data.new_password_hash), login_hash))
-        cursor.execute("DELETE FROM pending_email_verifications WHERE purpose = 'change' AND login_hash = %s",
+        if not verified or not email:
+            raise HTTPException(400, "Verify your email before changing your password.")
+        verification_id, code = prepare_email_code(email)
+        cursor.execute("DELETE FROM pending_email_verifications WHERE purpose = 'password_change' AND login_hash = %s",
                        (login_hash,))
-        # Revoke sessions before releasing the credential row lock.
-        with token_lock:
-            session_versions[login_hash] = secrets.token_hex(16)
-    return logout(response, token)
+        save_email_code(cursor, verification_id, code, login_hash, email, "password_change",
+                        password_hash=hash_password(data.new_password_hash))
+    send_code(email, code, subject="Confirm your MicroTube password change")
+    response.headers["Cache-Control"] = "no-store"
+    return {"verification_id": verification_id}
+
+
+@app.post("/auth/password/change/verify")
+def verify_password_change(request: Request, response: Response, data: VerificationCode = Form(), token=Depends(user_token)):
+    limit_ip_attempt("password_code_ip", request)
+    login_hash = me(token)["login_hash"]
+    with closing(connect()) as connection, connection, connection.cursor() as cursor:
+        _, email, verified = lock_account(cursor, login_hash, token)
+        if verified:
+            row = consume_email_code(request, cursor, data.verification_id, data.code, "password_change", login_hash)
+            if row is not None and row[3] == email:
+                update_password(cursor, login_hash, row[1])
+                return logout(response, token)
+    raise HTTPException(400, "Invalid or expired code. Go back to request a new one.")
+
+
+@app.post("/auth/password/reset", status_code=202)
+def request_password_reset(request: Request, response: Response, background: BackgroundTasks,
+                           data: PasswordResetRequest = Form()):
+    limit_ip_attempt("password_code_ip", request)
+    email = data.email.lower()
+    verification_id, code = prepare_email_code(email, rate_limit="reset_email")
+    with closing(connect()) as connection, connection, connection.cursor() as cursor:
+        cursor.execute(
+            "WITH account AS (SELECT login_hash, email FROM users WHERE email = %s AND email_verified FOR UPDATE), "
+            "expired AS (DELETE FROM pending_email_verifications p USING account "
+            "WHERE p.login_hash = account.login_hash AND p.purpose = 'reset' AND p.expires_at <= clock_timestamp()) "
+            "INSERT INTO pending_email_verifications (id, login_hash, purpose, email, code_digest, expires_at) "
+            "SELECT %s, login_hash, 'reset', email, %s, clock_timestamp() + make_interval(mins => %s) "
+            "FROM account RETURNING id",
+            (email, verification_id, code_digest(verification_id, code), CODE_TTL_MINUTES),
+        )
+        issued = cursor.fetchone() is not None
+    if issued:
+        # SMTP latency should not reveal whether the address has a verified account.
+        background.add_task(send_email, email, "Reset your MicroTube password",
+                            f"Your MicroTube reset code is {code}. It expires in {CODE_TTL_MINUTES} minutes.\n\n"
+                            "If you did not request a reset, you can ignore this email.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"verification_id": verification_id}
+
+
+@app.post("/auth/password/reset/verify")
+def reset_password(request: Request, response: Response, background: BackgroundTasks, data: PasswordReset = Form()):
+    limit_ip_attempt("password_code_ip", request)
+    with closing(connect()) as connection, connection, connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT u.login_hash, u.email FROM users u JOIN pending_email_verifications p "
+            "ON p.login_hash = u.login_hash AND p.email = u.email "
+            "WHERE p.id = %s AND p.purpose = 'reset' AND u.email_verified FOR UPDATE OF u", (data.verification_id,),
+        )
+        account = cursor.fetchone()
+        if account is not None:
+            login_hash, email = account
+            if consume_email_code(request, cursor, data.verification_id, data.code, "reset", login_hash):
+                update_password(cursor, login_hash, hash_password(data.new_password_hash))
+                background.add_task(send_email, email, "Your MicroTube password was reset",
+                                    "Your MicroTube password was reset. If you did not make this change, "
+                                    "request a new password reset and check your email account's security.")
+                response.headers["Cache-Control"] = "no-store"
+                return {"password_reset": True}
+    raise HTTPException(400, "Invalid or expired code. Go back to request a new one.")
 
 
 @app.post("/auth/email/change", status_code=202)
@@ -305,7 +389,8 @@ def change_email(request: Request, response: Response, data: EmailChange = Form(
     login_hash = limit_password_check(request, token)
     email = data.email.lower()
     with closing(connect()) as connection, connection, connection.cursor() as cursor:
-        if not password_matches(data.current_password_hash, lock_account(cursor, login_hash, token)):
+        current_hash, _, _ = lock_account(cursor, login_hash, token)
+        if not password_matches(data.current_password_hash, current_hash):
             raise HTTPException(400, "Incorrect current password.")
         verification_id, code = prepare_email_code(email)
         cursor.execute("DELETE FROM pending_email_verifications WHERE purpose = 'change' AND login_hash = %s",
@@ -317,7 +402,7 @@ def change_email(request: Request, response: Response, data: EmailChange = Form(
 
 
 @app.post("/auth/email/change/verify")
-def verify_email_change(request: Request, response: Response, data: EmailChangeCode = Form(), token=Depends(user_token)):
+def verify_email_change(request: Request, response: Response, data: VerificationCode = Form(), token=Depends(user_token)):
     limit_ip_attempt("register_ip", request)
     login_hash = me(token)["login_hash"]
     try:
@@ -327,6 +412,9 @@ def verify_email_change(request: Request, response: Response, data: EmailChangeC
             if row is not None:
                 cursor.execute("UPDATE users SET email = %s, email_verified = TRUE WHERE login_hash = %s",
                                (row[3], login_hash))
+                cursor.execute("DELETE FROM pending_email_verifications "
+                               "WHERE login_hash = %s AND purpose IN ('password_change', 'reset')",
+                               (login_hash,))
                 response.headers["Cache-Control"] = "no-store"
                 return {"email_verified": True}
     except psycopg2.errors.UniqueViolation as error:
