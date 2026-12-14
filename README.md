@@ -62,8 +62,9 @@ These addresses use the defaults in `.env.example`.
 `127.0.0.1`. Navigation uses the default frontend ports. Use the same hostname
 for Account, Upload and Home so the pages share a session cookie.
 
-All frontends use the Tiny5 `m` as their favicon and Apple Home Screen icon.
-They serve the shared images at `/favicon.ico` and `/apple-touch-icon.png`.
+All frontends use the Tiny5 `m` as their tab icon at `/shared/icons/favicon.png`.
+They also serve `/favicon.ico` and the Apple Home Screen icon at
+`/apple-touch-icon.png`.
 
 Report vulnerabilities using the contact at `/.well-known/security.txt` on the
 main frontend in Compose and on Modal. Update `Expires` in the

@@ -59,12 +59,18 @@ def expected_script_digest():
 
 def check_http(url, expected_digest):
     for path in ("/", "/auth/", "/monitor/"):
-        if b"microtube" not in get(url + path, "text/html").lower():
+        html = get(url + path, "text/html")
+        if b"microtube" not in html.lower():
             raise RuntimeError(f"Unexpected HTML at {path}")
+        if b'href="/shared/icons/favicon.png"' not in html:
+            raise RuntimeError(f"Missing favicon link at {path}")
     get(url + "/upload/", "text/html", final_url=url + "/auth/")
     get(url + "/shared/base.css", "text/css")
-    for name, media_type in (("favicon.ico", "image/x-icon"), ("apple-touch-icon.png", "image/png")):
-        if get(url + "/" + name, media_type) != (ROOT / "frontend/shared/icons" / name).read_bytes():
+    icons = (("/shared/icons/favicon.png", "image/png"), ("/favicon.ico", "image/x-icon"),
+             ("/apple-touch-icon.png", "image/png"))
+    for path, media_type in icons:
+        name = Path(path).name
+        if get(url + path, media_type) != (ROOT / "frontend/shared/icons" / name).read_bytes():
             raise RuntimeError(f"The frontend is serving a different {name}")
     get(url + "/.well-known/security.txt", "text/plain")
     get(url + "/humans.txt", "text/plain")
