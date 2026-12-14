@@ -59,8 +59,8 @@ pg_image = modal.Image.from_registry(f"pgvector/pgvector:{pg_tag}", add_python="
 if postgres18_volume:
     # Database containers resolve the same named volume when they commit.
     pg_image = pg_image.env({"MICROTUBE_POSTGRES18_VOLUME": postgres18_volume})
-cpu = dict(image=image, secrets=[credentials], cpu=1, memory=1024,
-           min_containers=1, max_containers=4, scaledown_window=600, timeout=3600)
+cpu = dict(image=image, secrets=[credentials], cpu=0.125, memory=256,
+           min_containers=0, max_containers=4, scaledown_window=600, timeout=3600)
 upload_worker = {**cpu, "image": upload_worker_image, "cpu": 2, "memory": 4096,
                  "max_containers": 1, "timeout": 86400, "scaledown_window": 60}
 gpu = dict(image=gpu_image, secrets=[credentials], gpu=os.getenv("MICROTUBE_GPU", "T4"),
