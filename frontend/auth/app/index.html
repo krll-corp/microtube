@@ -10,7 +10,7 @@
 
     <script src="/shared/theme.js?v=2"></script>
     <link rel="stylesheet" href="/shared/base.css?v=4">
-    <link rel="stylesheet" href="/shared/auth.css?v=3">
+    <link rel="stylesheet" href="/shared/auth.css?v=4">
     <script defer src="/shared/session.js?v=1"></script>
 </head>
 
@@ -82,14 +82,33 @@
                         Register
                     </button>
                 </div>
+                <button id="forgot-password" type="button">Forgot password?</button>
+            </form>
+
+            <form id="request-password-reset" method="post" data-session-change hidden>
+                <label class="field">Verified email
+                    <input name="email" type="email" autocomplete="email" maxlength="254" required>
+                </label>
+                <div class="button-row">
+                    <button class="button button-primary" type="submit">Send reset code</button>
+                    <button id="back-to-sign-in" class="button" type="button">Back to sign in</button>
+                </div>
             </form>
 
             <form id="verify-email" method="post" data-session-change hidden>
                 <label class="field">Email code
                     <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
                 </label>
+                <fieldset id="reset-password-fields" hidden disabled>
+                    <label class="field">New password
+                        <input name="password" type="password" autocomplete="new-password" minlength="8" required>
+                    </label>
+                    <label class="field">Confirm new password
+                        <input name="confirm" type="password" autocomplete="new-password" minlength="8" required>
+                    </label>
+                </fieldset>
                 <div class="button-row">
-                    <button class="button button-primary" type="submit">Verify email</button>
+                    <button id="confirm-email-code" class="button button-primary" type="submit">Verify email</button>
                     <button id="back-from-verification" class="button" type="button">Back</button>
                 </div>
             </form>
@@ -107,7 +126,7 @@
                         <label class="field">Confirm new password
                             <input name="confirm" type="password" autocomplete="new-password" minlength="8" required>
                         </label>
-                        <button class="button" type="submit">Save password</button>
+                        <button class="button" type="submit">Send email code</button>
                     </form>
                 </details>
 
@@ -152,13 +171,20 @@
         }
 
         const form = document.querySelector("form");
+        const heading = document.querySelector(".auth-page h1");
+        const forgotPassword = document.getElementById("forgot-password");
+        const resetRequest = document.getElementById("request-password-reset");
+        const resetFields = document.getElementById("reset-password-fields");
         const verification = document.getElementById("verify-email");
+        const confirmCode = document.getElementById("confirm-email-code");
         const settings = document.getElementById("account-settings");
         const passwords = document.getElementById("change-password");
         const emails = document.getElementById("change-email");
         const emailSetting = emails.closest("details");
         const message = document.getElementById("auth-message");
         const logout = document.getElementById("logout");
+        const resetAction = "password/reset";
+        const changePasswordAction = "password/change";
         let busy = false;
         let pendingVerification;
 
@@ -172,25 +198,27 @@
 
         function signedIn(value) {
             form.hidden = value;
+            resetRequest.hidden = true;
             verification.hidden = true;
             settings.hidden = !value;
             logout.hidden = !value;
-            document.querySelector(".auth-page h1").textContent = value ? "Account settings" : "Sign in / register";
+            heading.textContent = value ? "Account settings" : "Sign in / register";
             document.getElementById("password").value = "";
         }
 
         function setBusy(value) {
             busy = value;
-            for (const current of [form, verification, passwords, emails]) {
+            for (const current of [form, resetRequest, verification, passwords, emails]) {
                 current.setAttribute("aria-busy", String(value));
                 for (const field of current.elements) field.disabled = value;
             }
+            resetFields.disabled = value || resetFields.hidden;
             logout.disabled = value;
         }
 
         async function request(action, options = {}) {
             const controller = new AbortController();
-            const emailAction = action.startsWith("register") || action.startsWith("email/");
+            const emailAction = action.startsWith("register") || action.startsWith("email/") || action.startsWith("password/");
             const timeout = setTimeout(() => controller.abort(), emailAction ? 30000 : 10000);
             try {
                 const response = await fetch("/api/auth/" + action, {
@@ -239,12 +267,56 @@
         async function beginVerification(action, body) {
             const response = await request(action, {method: "POST", body});
             pendingVerification = {action, fields: await response.json()};
+            const resetting = action === resetAction;
+            const changingPassword = action === changePasswordAction;
             form.hidden = true;
+            resetRequest.hidden = true;
             settings.hidden = true;
             logout.hidden = true;
+            verification.reset();
+            resetFields.hidden = !resetting;
+            confirmCode.textContent = resetting ? "Reset password" : changingPassword ? "Save password" : "Verify email";
             verification.hidden = false;
-            showMessage("Enter the code from your email.");
+            showMessage(resetting ? "If this email is verified on your account, you’ll receive a reset code."
+                : "Enter the code from your email.");
         }
+
+        function showResetRequest() {
+            signedIn(false);
+            form.hidden = true;
+            resetRequest.hidden = false;
+            heading.textContent = "Reset password";
+            showMessage("");
+            resetRequest.elements.email.focus();
+        }
+
+        forgotPassword.addEventListener("click", showResetRequest);
+
+        document.getElementById("back-to-sign-in").addEventListener("click", () => {
+            resetRequest.reset();
+            signedIn(false);
+            showMessage("");
+            forgotPassword.focus();
+        });
+
+        resetRequest.addEventListener("submit", async event => {
+            event.preventDefault();
+            if (busy) return;
+            if (!globalThis.crypto?.subtle) {
+                showMessage("Password reset requires HTTPS or localhost.", true);
+                return;
+            }
+            setBusy(true);
+            showMessage("Requesting a reset code…");
+            try {
+                await beginVerification(resetAction, new URLSearchParams({email: resetRequest.elements.email.value.trim()}));
+            } catch (error) {
+                showMessage(error.message, true);
+            } finally {
+                setBusy(false);
+                if (!verification.hidden) verification.elements.code.focus();
+            }
+        });
 
         form.addEventListener("submit", async event => {
             event.preventDefault();
@@ -286,14 +358,19 @@
         });
 
         document.getElementById("back-from-verification").addEventListener("click", () => {
-            const signedInAccount = pendingVerification?.action === "email/change";
+            const action = pendingVerification?.action;
             pendingVerification = null;
             verification.reset();
-            signedIn(signedInAccount);
+            if (action === resetAction) {
+                showResetRequest();
+                return;
+            }
+            const accountForm = action === changePasswordAction ? passwords : action === "email/change" ? emails : null;
+            signedIn(Boolean(accountForm));
             showMessage("");
-            if (signedInAccount) {
-                emailSetting.open = true;
-                emails.elements.current.focus();
+            if (accountForm) {
+                accountForm.closest("details").open = true;
+                accountForm.elements.current.focus();
             } else {
                 document.getElementById("password").focus();
             }
@@ -302,17 +379,31 @@
         verification.addEventListener("submit", async event => {
             event.preventDefault();
             if (busy || !pendingVerification) return;
-            setBusy(true);
             const {action, fields} = pendingVerification;
+            const resetting = action === resetAction;
+            const changingPassword = action === changePasswordAction;
+            const {code, password, confirm} = verification.elements;
+            if (resetting && password.value !== confirm.value) {
+                showMessage("The new passwords do not match.", true);
+                confirm.focus();
+                return;
+            }
+            setBusy(true);
             let created = false;
             try {
-                const body = new URLSearchParams({...fields, code: verification.elements.code.value});
+                const body = new URLSearchParams({...fields, code: code.value});
+                if (resetting) body.set("new_password_hash", await hash(password.value));
                 await request(action + "/verify", {method: "POST", body});
                 pendingVerification = null;
                 verification.reset();
                 created = action === "register";
                 if (created) {
                     await openHome(true);
+                } else if (resetting || changingPassword) {
+                    resetRequest.reset();
+                    signedIn(false);
+                    showMessage(resetting ? "Password reset. Sign in with your new password."
+                        : "Password changed. Sign in with your new password.");
                 } else {
                     emails.reset();
                     signedIn(true);
@@ -325,6 +416,7 @@
                 showMessage((created ? "Account created. " : "") + error.message, true);
             } finally {
                 setBusy(false);
+                if ((resetting || changingPassword) && !form.hidden) document.getElementById("login").focus();
             }
         });
 
@@ -358,20 +450,20 @@
                 return;
             }
             setBusy(true);
+            showMessage("Sending email code…");
             try {
                 const body = new URLSearchParams({
                     current_password_hash: await hash(current.value),
                     new_password_hash: await hash(password.value)
                 });
-                await request("password/change", {method: "POST", body});
+                await beginVerification(changePasswordAction, body);
                 passwords.reset();
-                signedIn(false);
-                showMessage("Password changed. Sign in with your new password.");
             } catch (error) {
                 if (error.status === 401) signedIn(false);
                 showMessage(error.message, true);
             } finally {
                 setBusy(false);
+                if (!verification.hidden) verification.elements.code.focus();
             }
         });
 
