@@ -50,8 +50,8 @@ class BrowserTests(unittest.TestCase):
         email = username + "@example.invalid"
         self.page.get_by_label("Username").fill(username)
         self.page.get_by_label("Password", exact=True).fill("fixture-password")
-        self.page.get_by_label("Channel handle").fill("browser_" + uuid4().hex)
-        self.page.get_by_label("Email (registration)").fill(email)
+        self.page.get_by_label("Channel handle (sign-up only)").fill("browser_" + uuid4().hex)
+        self.page.get_by_label("Email (sign-up only)").fill(email)
         with self.page.expect_response(auth + "/api/auth/register") as pending:
             self.page.get_by_role("button", name="Register").click()
         self.assertEqual(pending.value.status, 202)

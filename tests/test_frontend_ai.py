@@ -188,8 +188,8 @@ class VisualTests(unittest.IsolatedAsyncioTestCase):
         async def fill_form():
             await username.fill("fixture-visual-user")
             await password.fill("fixture-visual-password")
-            await self.page.get_by_label("Channel handle").fill("@fixture_visual_user")
-            await self.page.get_by_label("Email (registration)").fill(email)
+            await self.page.get_by_label("Channel handle (sign-up only)").fill("@fixture_visual_user")
+            await self.page.get_by_label("Email (sign-up only)").fill(email)
 
         await self.step("Prepare a new account", [
             ("Fill the registration fields", fill_form),
