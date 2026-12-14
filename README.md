@@ -135,8 +135,8 @@ Search for `@handle` to find public channels by handle prefix, including as a
 guest. Author links on video and search pages open channels by their handles.
 Existing channel URLs with UUIDs remain valid. A signed-in
 user's Account link opens their channel with controls for editing the profile,
-editing video metadata and thumbnails, and deleting their videos. Open Account
-settings to change a password or email. Both changes require the current
+editing video metadata and thumbnails, and deleting their videos. In Account
+settings, expand **Change password** or **Change email**. Both require the current
 password. Password changes revoke every existing session.
 
 Registration collects an email address and sends a six-digit code through

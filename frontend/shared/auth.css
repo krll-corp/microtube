@@ -12,10 +12,22 @@
     gap: 24px;
 }
 
-#change-email {
+#account-settings {
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 24px;
+}
+
+#account-settings details {
     border-top: 1px solid var(--border);
-    margin-top: 32px;
-    padding-top: 32px;
+}
+
+#account-settings summary {
+    cursor: pointer;
+    padding: 14px 0;
+}
+
+#account-settings form {
+    padding-bottom: 24px;
 }
 
 .field {

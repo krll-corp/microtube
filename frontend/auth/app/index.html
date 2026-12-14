@@ -10,7 +10,7 @@
 
     <script src="/shared/theme.js?v=2"></script>
     <link rel="stylesheet" href="/shared/base.css?v=4">
-    <link rel="stylesheet" href="/shared/auth.css?v=2">
+    <link rel="stylesheet" href="/shared/auth.css?v=3">
     <script defer src="/shared/session.js?v=1"></script>
 </head>
 
@@ -60,11 +60,11 @@
                 </div>
 
                 <div class="field">
-                    <label for="handle">Channel handle</label>
+                    <label for="handle">Channel handle <span class="muted">(sign-up only)</span></label>
                     <input id="handle" placeholder="@your_channel" maxlength="41">
                 </div>
                 <div class="field">
-                    <label for="email">Email (registration)</label>
+                    <label for="email">Email <span class="muted">(sign-up only)</span></label>
                     <input id="email" inputmode="email" autocomplete="email" maxlength="254">
                 </div>
                 <div class="button-row">
@@ -95,28 +95,34 @@
             </form>
 
             <section id="account-settings" hidden>
-                <form id="change-password" method="post" data-session-change>
-                    <label class="field">Current password
-                        <input name="current" type="password" autocomplete="current-password" required>
-                    </label>
-                    <label class="field">New password
-                        <input name="password" type="password" autocomplete="new-password" minlength="8" required>
-                    </label>
-                    <label class="field">Confirm new password
-                        <input name="confirm" type="password" autocomplete="new-password" minlength="8" required>
-                    </label>
-                    <button class="button" type="submit">Change password</button>
-                </form>
+                <details name="account-setting">
+                    <summary>Change password</summary>
+                    <form id="change-password" method="post" data-session-change>
+                        <label class="field">Current password
+                            <input name="current" type="password" autocomplete="current-password" required>
+                        </label>
+                        <label class="field">New password
+                            <input name="password" type="password" autocomplete="new-password" minlength="8" required>
+                        </label>
+                        <label class="field">Confirm new password
+                            <input name="confirm" type="password" autocomplete="new-password" minlength="8" required>
+                        </label>
+                        <button class="button" type="submit">Save password</button>
+                    </form>
+                </details>
 
-                <form id="change-email" method="post" data-session-change>
-                    <label class="field">New email
-                        <input name="email" type="email" autocomplete="email" maxlength="254" required>
-                    </label>
-                    <label class="field">Current password
-                        <input name="current" type="password" autocomplete="current-password" required>
-                    </label>
-                    <button class="button" type="submit">Send email code</button>
-                </form>
+                <details name="account-setting">
+                    <summary>Change email</summary>
+                    <form id="change-email" method="post" data-session-change>
+                        <label class="field">New email
+                            <input name="email" type="email" autocomplete="email" maxlength="254" required>
+                        </label>
+                        <label class="field">Current password
+                            <input name="current" type="password" autocomplete="current-password" required>
+                        </label>
+                        <button class="button" type="submit">Send email code</button>
+                    </form>
+                </details>
             </section>
 
             <p id="auth-message" class="message" role="status" aria-live="polite" hidden></p>
@@ -150,6 +156,7 @@
         const settings = document.getElementById("account-settings");
         const passwords = document.getElementById("change-password");
         const emails = document.getElementById("change-email");
+        const emailSetting = emails.closest("details");
         const message = document.getElementById("auth-message");
         const logout = document.getElementById("logout");
         let busy = false;
@@ -168,7 +175,7 @@
             verification.hidden = true;
             settings.hidden = !value;
             logout.hidden = !value;
-            document.querySelector(".auth-page h1").textContent = value ? "Account" : "Sign in / register";
+            document.querySelector(".auth-page h1").textContent = value ? "Account settings" : "Sign in / register";
             document.getElementById("password").value = "";
         }
 
@@ -284,6 +291,12 @@
             verification.reset();
             signedIn(signedInAccount);
             showMessage("");
+            if (signedInAccount) {
+                emailSetting.open = true;
+                emails.elements.current.focus();
+            } else {
+                document.getElementById("password").focus();
+            }
         });
 
         verification.addEventListener("submit", async event => {
@@ -303,6 +316,8 @@
                 } else {
                     emails.reset();
                     signedIn(true);
+                    emailSetting.open = false;
+                    emailSetting.querySelector("summary").focus();
                     showMessage("Email address verified and saved.");
                 }
             } catch (error) {
@@ -379,7 +394,6 @@
             try {
                 await request("me");
                 signedIn(true);
-                showMessage("You are signed in.");
             } catch (error) {
                 signedIn(false);
                 if (error.status !== 401) showMessage(error.message, true);
