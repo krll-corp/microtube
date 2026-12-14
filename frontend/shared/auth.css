@@ -12,6 +12,12 @@
     gap: 24px;
 }
 
+#change-email {
+    border-top: 1px solid var(--border);
+    margin-top: 32px;
+    padding-top: 32px;
+}
+
 .field {
     display: grid;
     gap: 8px;
