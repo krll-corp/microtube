@@ -7,6 +7,7 @@ playback, authenticated uploads and a personalized home feed.
 ---
 
 The project may be deployed here: https://krll-corp--microtube-frontend.us-east.modal.run
+Deepwiki: https://deepwiki.com/krll-corp/microtube
 
 ![main page render](assets/main-page.png)
 
