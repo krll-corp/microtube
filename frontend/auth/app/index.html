@@ -63,6 +63,10 @@
                     <label for="handle">Channel handle</label>
                     <input id="handle" placeholder="@your_channel" maxlength="41">
                 </div>
+                <div class="field">
+                    <label for="email">Email (registration)</label>
+                    <input id="email" inputmode="email" autocomplete="email" maxlength="254">
+                </div>
                 <div class="button-row">
                     <button
                         class="button button-primary"
@@ -79,6 +83,41 @@
                     </button>
                 </div>
             </form>
+
+            <form id="verify-email" method="post" data-session-change hidden>
+                <label class="field">Email code
+                    <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+                </label>
+                <div class="button-row">
+                    <button class="button button-primary" type="submit">Verify email</button>
+                    <button id="back-from-verification" class="button" type="button">Back</button>
+                </div>
+            </form>
+
+            <section id="account-settings" hidden>
+                <form id="change-password" method="post" data-session-change>
+                    <label class="field">Current password
+                        <input name="current" type="password" autocomplete="current-password" required>
+                    </label>
+                    <label class="field">New password
+                        <input name="password" type="password" autocomplete="new-password" minlength="8" required>
+                    </label>
+                    <label class="field">Confirm new password
+                        <input name="confirm" type="password" autocomplete="new-password" minlength="8" required>
+                    </label>
+                    <button class="button" type="submit">Change password</button>
+                </form>
+
+                <form id="change-email" method="post" data-session-change>
+                    <label class="field">New email
+                        <input name="email" type="email" autocomplete="email" maxlength="254" required>
+                    </label>
+                    <label class="field">Current password
+                        <input name="current" type="password" autocomplete="current-password" required>
+                    </label>
+                    <button class="button" type="submit">Send email code</button>
+                </form>
+            </section>
 
             <p id="auth-message" class="message" role="status" aria-live="polite" hidden></p>
             <button id="logout" class="button" type="button" data-session-change hidden>Sign out</button>
@@ -107,9 +146,14 @@
         }
 
         const form = document.querySelector("form");
+        const verification = document.getElementById("verify-email");
+        const settings = document.getElementById("account-settings");
+        const passwords = document.getElementById("change-password");
+        const emails = document.getElementById("change-email");
         const message = document.getElementById("auth-message");
         const logout = document.getElementById("logout");
         let busy = false;
+        let pendingVerification;
 
         function showMessage(text, error = false) {
             message.className = "message" + (error ? " error" : "");
@@ -121,6 +165,8 @@
 
         function signedIn(value) {
             form.hidden = value;
+            verification.hidden = true;
+            settings.hidden = !value;
             logout.hidden = !value;
             document.querySelector(".auth-page h1").textContent = value ? "Account" : "Sign in / register";
             document.getElementById("password").value = "";
@@ -128,30 +174,35 @@
 
         function setBusy(value) {
             busy = value;
-            form.setAttribute("aria-busy", String(value));
-            for (const field of form.elements) field.disabled = value;
+            for (const current of [form, verification, passwords, emails]) {
+                current.setAttribute("aria-busy", String(value));
+                for (const field of current.elements) field.disabled = value;
+            }
             logout.disabled = value;
         }
 
         async function request(action, options = {}) {
             const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), 10000);
+            const emailAction = action.startsWith("register") || action.startsWith("email/");
+            const timeout = setTimeout(() => controller.abort(), emailAction ? 30000 : 10000);
             try {
                 const response = await fetch("/api/auth/" + action, {
                     ...options, credentials: "same-origin", cache: "no-store", signal: controller.signal
                 });
                 if (!response.ok) {
                     const errors = {
-                        401: "Incorrect username or password.",
+                        401: action === "login" ? "Incorrect username or password." : "Sign in again to continue.",
                         403: "Request rejected. Reload the page and try again.",
                         409: "This username is already taken.",
-                        422: "Check your username and password.",
-                        429: action === "register"
+                        422: action === "register" ? "Check your username, password and email." : "Check the form and try again.",
+                        429: emailAction
                             ? "Too many attempts. Try again in 15 minutes."
-                            : "Too many attempts. Try again in 5 minutes."
+                            : "Too many attempts. Try again in 5 minutes.",
+                        503: emailAction ? "Email verification is unavailable." : undefined
                     };
-                    const conflict = response.status === 409 ? await response.json().catch(() => ({})) : {};
-                    const error = new Error(conflict?.detail || errors[response.status] || "Authentication service unavailable. Please try again.");
+                    const readDetail = [400, 409].includes(response.status) || (emailAction && response.status === 503);
+                    const details = readDetail ? await response.json().catch(() => ({})) : {};
+                    const error = new Error(details?.detail || errors[response.status] || "Authentication service unavailable. Please try again.");
                     error.status = response.status;
                     throw error;
                 }
@@ -162,6 +213,30 @@
             } finally {
                 clearTimeout(timeout);
             }
+        }
+
+        async function openHome(created) {
+            try {
+                await request("me");
+            } catch (error) {
+                if (error.status === 401) {
+                    throw new Error("Could not confirm your session. Allow cookies and try signing in again.");
+                }
+                throw error;
+            }
+            signedIn(true);
+            showMessage(created ? "Account created. You are signed in." : "You are signed in.");
+            location.assign(document.querySelector('[data-port="8080"]').href);
+        }
+
+        async function beginVerification(action, body) {
+            const response = await request(action, {method: "POST", body});
+            pendingVerification = {action, fields: await response.json()};
+            form.hidden = true;
+            settings.hidden = true;
+            logout.hidden = true;
+            verification.hidden = false;
+            showMessage("Enter the code from your email.");
         }
 
         form.addEventListener("submit", async event => {
@@ -180,29 +255,106 @@
             }
 
             setBusy(true);
-            showMessage(action === "register" ? "Creating account…" : "Signing in…");
-            let created = false;
+            showMessage(action === "register" ? "Sending email code…" : "Signing in…");
             try {
                 const body = new URLSearchParams({
                     login_hash: await hash(document.getElementById("login").value),
                     password_hash: await hash(document.getElementById("password").value)
                 });
-                if (action === "register") body.set("handle", handle);
-                await request(action, {method: "POST", body});
-                created = action === "register";
-                try {
-                    await request("me");
-                } catch (error) {
-                    if (error.status === 401) {
-                        throw new Error("Could not confirm your session. Allow cookies and try signing in again.");
-                    }
-                    throw error;
+                if (action === "register") {
+                    body.set("handle", handle);
+                    body.set("email", document.getElementById("email").value.trim());
+                    await beginVerification(action, body);
+                    document.getElementById("password").value = "";
+                } else {
+                    await request(action, {method: "POST", body});
+                    await openHome(false);
                 }
-                signedIn(true);
-                showMessage(action === "register" ? "Account created. You are signed in." : "You are signed in.");
-                location.assign(document.querySelector('[data-port="8080"]').href);
             } catch (error) {
+                showMessage(error.message, true);
+            } finally {
+                setBusy(false);
+                if (!verification.hidden) verification.elements.code.focus();
+            }
+        });
+
+        document.getElementById("back-from-verification").addEventListener("click", () => {
+            const signedInAccount = pendingVerification?.action === "email/change";
+            pendingVerification = null;
+            verification.reset();
+            signedIn(signedInAccount);
+            showMessage("");
+        });
+
+        verification.addEventListener("submit", async event => {
+            event.preventDefault();
+            if (busy || !pendingVerification) return;
+            setBusy(true);
+            const {action, fields} = pendingVerification;
+            let created = false;
+            try {
+                const body = new URLSearchParams({...fields, code: verification.elements.code.value});
+                await request(action + "/verify", {method: "POST", body});
+                pendingVerification = null;
+                verification.reset();
+                created = action === "register";
+                if (created) {
+                    await openHome(true);
+                } else {
+                    emails.reset();
+                    signedIn(true);
+                    showMessage("Email address verified and saved.");
+                }
+            } catch (error) {
+                if (created || error.status === 401) signedIn(false);
                 showMessage((created ? "Account created. " : "") + error.message, true);
+            } finally {
+                setBusy(false);
+            }
+        });
+
+        emails.addEventListener("submit", async event => {
+            event.preventDefault();
+            if (busy) return;
+            setBusy(true);
+            showMessage("Sending email code…");
+            try {
+                const body = new URLSearchParams({
+                    email: emails.elements.email.value.trim(),
+                    current_password_hash: await hash(emails.elements.current.value)
+                });
+                await beginVerification("email/change", body);
+                emails.elements.current.value = "";
+            } catch (error) {
+                if (error.status === 401) signedIn(false);
+                showMessage(error.message, true);
+            } finally {
+                setBusy(false);
+                if (!verification.hidden) verification.elements.code.focus();
+            }
+        });
+
+        passwords.addEventListener("submit", async event => {
+            event.preventDefault();
+            if (busy) return;
+            const {current, password, confirm} = passwords.elements;
+            if (password.value !== confirm.value) {
+                showMessage("The new passwords do not match.", true);
+                return;
+            }
+            setBusy(true);
+            try {
+                const body = new URLSearchParams({
+                    current_password_hash: await hash(current.value),
+                    new_password_hash: await hash(password.value)
+                });
+                await request("password/change", {method: "POST", body});
+                passwords.reset();
+                signedIn(false);
+                showMessage("Password changed. Sign in with your new password.");
+            } catch (error) {
+                if (error.status === 401) signedIn(false);
+                showMessage(error.message, true);
             } finally {
                 setBusy(false);
             }

@@ -150,6 +150,9 @@ services:
       AUTH_REGISTER_LIMIT: ${AUTH_REGISTER_LIMIT:-5}
       AUTH_LOGIN_LIMIT: ${AUTH_LOGIN_LIMIT:-20}
       AUTH_LOGIN_IP_LIMIT: ${AUTH_LOGIN_IP_LIMIT:-60}
+      GMAIL_ADDRESS: ${GMAIL_ADDRESS:-}
+      GMAIL_APP_PASSWORD: ${GMAIL_APP_PASSWORD:-}
+      AUTH_EMAIL_CODE_SECRET: ${AUTH_EMAIL_CODE_SECRET:-}
     volumes:
       - ./backend/shared:/shared:ro
     ports:

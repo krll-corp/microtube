@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
-from support import account, account_credentials, address, child_environment, compose, make_clip, upload
+from support import account, address, browser_account, child_environment, compose, make_clip, registration_code, upload
 
 
 class BrowserTests(unittest.TestCase):
@@ -47,11 +47,17 @@ class BrowserTests(unittest.TestCase):
         ))
         self.page.goto(auth)
         username = "browser-" + uuid4().hex
+        email = username + "@example.invalid"
         self.page.get_by_label("Username").fill(username)
-        self.page.get_by_label("Password").fill("fixture-password")
+        self.page.get_by_label("Password", exact=True).fill("fixture-password")
         self.page.get_by_label("Channel handle").fill("browser_" + uuid4().hex)
-        with self.page.expect_response(auth + "/api/auth/register") as registered:
+        self.page.get_by_label("Email (registration)").fill(email)
+        with self.page.expect_response(auth + "/api/auth/register") as pending:
             self.page.get_by_role("button", name="Register").click()
+        self.assertEqual(pending.value.status, 202)
+        self.page.get_by_label("Email code").fill(registration_code(email))
+        with self.page.expect_response(auth + "/api/auth/register/verify") as registered:
+            self.page.get_by_role("button", name="Verify email").click()
         self.assertEqual(registered.value.status, 201)
         expect(self.page).to_have_url(home)
         session = self.context.request.get(auth + "/api/auth/me")
@@ -63,9 +69,7 @@ class BrowserTests(unittest.TestCase):
         expect(self.page.locator("#upload-form")).to_be_visible()
 
     def test_user_click_refreshes_a_session(self):
-        auth = address("auth")
-        registered = self.context.request.post(auth + "/api/auth/register", form=account_credentials(),
-                                               headers={"Origin": auth})
+        registered = browser_account(self.context)
         self.assertEqual(registered.status, 201)
         home = address("main")
         self.page.goto(home)
@@ -87,9 +91,7 @@ class BrowserTests(unittest.TestCase):
                 self.assertEqual(response.headers["location"], "http://127.0.0.1:8083/")
 
     def test_upload_shows_transcode_progress_only_when_needed(self):
-        auth = address("auth")
-        registered = self.context.request.post(auth + "/api/auth/register", form=account_credentials(),
-                                               headers={"Origin": auth})
+        registered = browser_account(self.context)
         self.assertEqual(registered.status, 201)
         self.page.goto(address("upload"))
         transcode = self.page.locator("#transcode-wrap")
@@ -121,9 +123,7 @@ class BrowserTests(unittest.TestCase):
             "-t", "3", "-c:v", "libx264", "-threads:v", "2", "-c:a", "aac",
             "-movflags", "+empty_moov+frag_keyframe", "-f", "mp4", "pipe:1", capture_output=True,
         ).stdout
-        auth = address("auth")
-        registered = self.context.request.post(auth + "/api/auth/register", form=account_credentials(),
-                                               headers={"Origin": auth})
+        registered = browser_account(self.context)
         self.assertEqual(registered.status, 201)
         self.page.goto(address("upload"))
         self.page.locator("#video-file").set_input_files({"name": "hd.mp4", "mimeType": "video/mp4", "buffer": clip})
@@ -187,9 +187,7 @@ class BrowserTests(unittest.TestCase):
         expect(self.page.locator("video")).to_have_attribute("src", f"/api/video/videos?id={video['id']}")
 
     def test_signed_in_player_resumes_after_reload(self):
-        auth = address("auth")
-        registered = self.context.request.post(auth + "/api/auth/register", form=account_credentials(),
-                                               headers={"Origin": auth})
+        registered = browser_account(self.context)
         self.assertEqual(registered.status, 201)
         video_id = upload(account(), "Playback progress fixture", make_clip(8))["id"]
         home = address("main")

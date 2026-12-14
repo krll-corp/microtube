@@ -135,7 +135,21 @@ Search for `@handle` to find public channels by handle prefix, including as a
 guest. Author links on video and search pages open channels by their handles.
 Existing channel URLs with UUIDs remain valid. A signed-in
 user's Account link opens their channel with controls for editing the profile,
-editing video metadata and thumbnails, and deleting their videos.
+editing video metadata and thumbnails, and deleting their videos. Open Account
+settings to change a password or email. Both changes require the current
+password. Password changes revoke every existing session.
+
+Registration collects an email address and sends a six-digit code through
+Gmail SMTP. Verify the email to create the account and sign in. The code expires
+after ten minutes and permits five attempts. An email change uses the same
+code flow and takes effect once the new address is confirmed. Existing users
+can sign in and add an email with their current credentials.
+
+Set `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` and `AUTH_EMAIL_CODE_SECRET` in `.env` for
+Compose or in the `microtube` secret for Modal. Use at least 32 random characters
+for the code secret. MicroTube sends from the Gmail address using STARTTLS on
+port 587. Use a [Google app password](https://support.google.com/accounts/answer/185833)
+with 2-Step Verification enabled for the sender.
 
 Sign-in and registration return HTTP 429 with `Retry-After` when a limit is
 reached. The form shows a fixed waiting time for each action.
@@ -161,8 +175,7 @@ the app over HTTPS. [Authentication details](AGENTS.md#authentication)
 
 - The monitor checks HTTP availability. Use Compose logs for indexing and
   database issues.
-- Add a password-change form. Consider account recovery through a verified
-  email address.
+- Account recovery through verified email is planned.
 
 ## API quick reference
 
@@ -187,6 +200,11 @@ writes require a matching Origin.
 | Upload | `GET /status` | Checks processing with the same session and `Idempotency-Key` |
 | Auth | `GET /auth/channels?q=@north` | Public channel matches with handle and name |
 | Auth | `POST /auth/refresh` | Renews a valid session and updates its cookie |
+| Auth | `POST /auth/register` | Sends an email code and returns a registration ID with `202` |
+| Auth | `POST /auth/register/verify` | Creates the account and issues a session after confirmation |
+| Auth | `POST /auth/password/change` | Checks the current password, updates it and revokes sessions |
+| Auth | `POST /auth/email/change` | Checks the current password and sends a code to the new address |
+| Auth | `POST /auth/email/change/verify` | Confirms and saves the address for the signed-in account |
 | Text | `GET /search?req=fox&limit=20` | Ranked results for a signed-in user |
 
 Upload responses with status `202` report processing state and optional
@@ -220,8 +238,8 @@ pgvector database, apply the feed and playback position schema with
 docker compose exec -T db-videos sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < db/videos/recommendations.sql
 ```
 
-For an older users volume missing its table, apply the users schema once
-with `db-users` running.
+Apply the users schema to an existing Compose volume before enabling email
+verification. This adds the email and registration fields in place.
 
 ```sh
 docker compose exec -T db-users sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < db/users/init.sql
@@ -310,7 +328,8 @@ Uploads trigger background indexing, with three retries for failed jobs.
 AI monitor checks report deployment availability
 without starting GPU containers. This is an experimental database deployment on
 Modal's snapshot filesystem. The deploy command uses `--strategy rolling`.
-Modal initializes its databases on first use.
+Modal applies the SQL schema when each database container starts, including on
+existing volumes.
 Modal limits each HTTP request body to 4 GiB, including multipart overhead.
 
 Compose and Modal minify JavaScript, including inline scripts, when building

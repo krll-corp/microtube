@@ -82,10 +82,42 @@ def account_credentials(username=None, password="ci-password"):
     }
 
 
+def registration_code(email):
+    source = (
+        "import sys; from urllib.parse import urlencode; from urllib.request import urlopen; "
+        "print(urlopen('http://backend-ai-text:4001/email-code?' + "
+        "urlencode({'email': sys.argv[1]}), timeout=5).read().decode())"
+    )
+    return json.loads(compose("exec", "-T", "backend-auth", "python", "-c", source, email,
+                              capture_output=True, text=True).stdout)
+
+
+def registration_fields(credentials):
+    return {"email": credentials["login_hash"] + "@example.invalid", **credentials}
+
+
+def register_account(opener, credentials, status=201):
+    data = registration_fields(credentials)
+    body, headers = request(opener, "auth", "/api/auth/register", data=urlencode(data).encode(),
+                            status=202 if status == 201 else status)
+    if status != 201:
+        return body, headers
+    fields = {"registration_id": json.loads(body)["registration_id"], "code": registration_code(data["email"])}
+    return request(opener, "auth", "/api/auth/register/verify", data=urlencode(fields).encode(), status=201)
+
+
+def browser_account(context):
+    auth = address("auth")
+    data = registration_fields(account_credentials())
+    response = context.request.post(auth + "/api/auth/register", form=data)
+    assert response.status == 202
+    fields = {**response.json(), "code": registration_code(data["email"])}
+    return context.request.post(auth + "/api/auth/register/verify", form=fields)
+
+
 def account(username=None, password="ci-password"):
     opener = client()
-    credentials = urlencode(account_credentials(username, password)).encode()
-    request(opener, "auth", "/api/auth/register", data=credentials, status=201)
+    register_account(opener, account_credentials(username, password))
     return opener
 
 

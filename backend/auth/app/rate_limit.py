@@ -10,6 +10,8 @@ from fastapi import HTTPException, Request
 
 LIMITS = {
     "register": (int(os.getenv("AUTH_REGISTER_LIMIT", "5")), 15 * 60),
+    "register_email": (5, 15 * 60),
+    "register_ip": (60, 15 * 60),
     "login": (int(os.getenv("AUTH_LOGIN_LIMIT", "20")), 5 * 60),
     "login_ip": (int(os.getenv("AUTH_LOGIN_IP_LIMIT", "60")), 5 * 60),
 }
@@ -47,11 +49,11 @@ def client_ip(request):
     return str(address)
 
 
-def limit_login_from_ip(request: Request):
+def limit_ip_attempt(action, request: Request):
     address = client_ip(request)
     if attempts is not None:
         address = digest(os.environ["MICROTUBE_SERVICE_TOKEN"].encode(), address.encode(), "sha256").hex()
-    limit_attempt("login_ip", address)
+    limit_attempt(action, address)
 
 
 def limit_attempt(action, identity):
