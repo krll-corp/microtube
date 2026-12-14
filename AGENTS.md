@@ -222,17 +222,20 @@ gradients and avatars from older implementations are not design precedent.
 
 ### Authentication
 
-- Public auth routes: `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`,
-  and `GET /auth/me`. Registration/login accept form fields `login_hash` and
-  `password_hash`. The `users` table stores the login hash and an Argon2id hash
-  of the submitted password digest, with a random salt in the encoded value.
+- Registration starts with `POST /auth/register` and returns a registration ID.
+  `POST /auth/register/verify` creates the user and starts a session after email
+  confirmation. Login still accepts `login_hash` and `password_hash`. The
+  `users` table stores an Argon2id hash of the submitted password digest.
 - The current browser format is SHA-256 of the binary SHA-256 digest of UTF-8 input.
   Auth upgrades legacy password records on successful sign-in. Releases used for
   rollback must support Argon2id once users have upgraded.
   A credential-format change needs an agreed migration and compatible callers.
-- Auth issues random tokens, kept in one process's memory with a default one-hour
-  lifetime. Restarting auth invalidates sessions. Multiple auth replicas would
-  require shared session state before they could serve users consistently.
+- Auth issues random tokens with a default one-hour lifetime. Compose stores
+  them in memory. Modal shares them through a Dict. Password changes require
+  the current password and revoke sessions using a per-account version.
+- Email changes require an active session, the current password and a one-time
+  code sent to the new address. Admin-assigned addresses start unverified.
+  Keep email addresses and verification state out of public channel responses.
 - The browser uses the HttpOnly `microtube_token` cookie; API clients can use a
   Bearer header. Cookie-authenticated writes check the request Origin.
 - The auth UI submits hashes with `fetch` via its same-origin `/api/auth/` proxy

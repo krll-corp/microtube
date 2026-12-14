@@ -15,19 +15,23 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from microtube_auth import COOKIE_NAME, bearer, check_origin, user_token
 from microtube_services import database_options
-from rate_limit import limit_attempt, limit_login_from_ip, prune_attempts
+from rate_limit import limit_attempt, limit_ip_attempt, prune_attempts
+from registration_email import CODE_TTL_MINUTES, code_digest, send_code
 
 TOKEN_TTL = int(os.getenv("AUTH_TOKEN_TTL_SECONDS", "3600"))
 if TOKEN_TTL <= 0:
     raise ValueError("AUTH_TOKEN_TTL_SECONDS must be positive")
 tokens = {}
+session_versions = {}
 session_time = time.monotonic
 if os.getenv("MICROTUBE_MODAL_APP"):
     import modal
     tokens = modal.Dict.from_name("microtube-sessions", create_if_missing=True)
+    session_versions = modal.Dict.from_name("microtube-session-versions", create_if_missing=True)
     session_time = time.time
 token_lock = Lock()
 HANDLE = r"^@?[A-Za-z0-9_]{3,40}$"
+EMAIL = r"^[^\s@\x00]+@[^\s@\x00]+\.[^\s@\x00]+$"
 PROFILE_COLUMNS = "channel_id::text, handle, display_name, bio"
 ARGON2ID_PREFIX = "$argon2id$"
 password_hasher = PasswordHasher(time_cost=2, memory_cost=19 * 1024, parallelism=1, type=Type.ID)
@@ -72,6 +76,29 @@ class Credentials(BaseModel):
 
 class Registration(Credentials):
     handle: str | None = Field(default=None, pattern=HANDLE)
+    email: str = Field(max_length=254, pattern=EMAIL)
+
+
+class EmailCode(BaseModel):
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class RegistrationCode(EmailCode):
+    registration_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+class EmailChangeCode(EmailCode):
+    verification_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+class EmailChange(BaseModel):
+    email: str = Field(max_length=254, pattern=EMAIL)
+    current_password_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class PasswordChange(BaseModel):
+    current_password_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    new_password_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class Profile(BaseModel):
@@ -114,7 +141,8 @@ def session_user(token, *, renew=False):
     with token_lock:
         session = tokens.get(token)
         now = session_time()
-        if session is not None and session["expires_at"] > now:
+        if (session is not None and session["expires_at"] > now
+                and session.get("version") == session_versions.get(session["login_hash"])):
             if renew:
                 tokens[token] = {**session, "expires_at": now + TOKEN_TTL}
             return session["login_hash"]
@@ -133,7 +161,8 @@ def set_session_cookie(response, token):
 def start_session(login_hash, response):
     token = secrets.token_urlsafe(32)
     with token_lock:
-        tokens[token] = {"login_hash": login_hash, "expires_at": session_time() + TOKEN_TTL}
+        tokens[token] = {"login_hash": login_hash, "expires_at": session_time() + TOKEN_TTL,
+                         "version": session_versions.get(login_hash)}
     set_session_cookie(response, token)
     return {"token": token, "expires_in": TOKEN_TTL}
 
@@ -143,45 +172,166 @@ def health():
     return {"status": "ok"}
 
 
-@app.post("/auth/register", status_code=201)
-def register(response: Response, data: Registration = Form()):
+def prepare_email_code(email):
+    if not os.getenv("GMAIL_ADDRESS", "").strip() or not os.getenv("GMAIL_APP_PASSWORD", "").strip():
+        raise HTTPException(503, "Email verification is unavailable.")
+    limit_attempt("register_email", code_digest("email", email))
+    return secrets.token_hex(16), f"{secrets.randbelow(1_000_000):06d}"
+
+
+def save_email_code(cursor, verification_id, code, login_hash, email, purpose, *, password_hash=None, handle=None):
+    cursor.execute(
+        "INSERT INTO pending_email_verifications "
+        "(id, login_hash, purpose, password_hash, handle, email, code_digest, expires_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, clock_timestamp() + make_interval(mins => %s))",
+        (verification_id, login_hash, purpose, password_hash, handle, email,
+         code_digest(verification_id, code), CODE_TTL_MINUTES),
+    )
+
+
+def consume_email_code(request, cursor, verification_id, code, purpose, login_hash=None):
+    submitted = code_digest(verification_id, code)
+    cursor.execute(
+        "SELECT login_hash, password_hash, handle, email, code_digest "
+        "FROM pending_email_verifications WHERE id = %s AND purpose = %s "
+        "AND (%s IS NULL OR login_hash = %s) AND expires_at > clock_timestamp() "
+        "AND attempts_left > 0 FOR UPDATE", (verification_id, purpose, login_hash, login_hash),
+    )
+    row = cursor.fetchone()
+    if row is not None:
+        if secrets.compare_digest(row[4], submitted):
+            cursor.execute("DELETE FROM pending_email_verifications WHERE id = %s", (verification_id,))
+            return row[:4]
+        cursor.execute("UPDATE pending_email_verifications SET attempts_left = attempts_left - 1 WHERE id = %s",
+                       (verification_id,))
+        request.state.auth_db_write = True
+    return None
+
+
+@app.post("/auth/register", status_code=202)
+def register(request: Request, response: Response, data: Registration = Form()):
+    email = data.email.lower()
+    limit_ip_attempt("register_ip", request)
     limit_attempt("register", data.login_hash)
+    registration_id, code = prepare_email_code(email)
     handle = (data.handle or "user_" + secrets.token_hex(8)).removeprefix("@").lower()
-    stored_hash = hash_password(data.password_hash)
+    with closing(connect()) as connection, connection, connection.cursor() as cursor:
+        cursor.execute("SELECT login_hash FROM users WHERE login_hash = %s OR handle = %s",
+                       (data.login_hash, handle))
+        existing = cursor.fetchall()
+        if existing:
+            if (data.login_hash,) in existing:
+                raise HTTPException(409, "Username already exists")
+            raise HTTPException(409, "This channel handle is already taken.")
+        cursor.execute("DELETE FROM pending_email_verifications WHERE expires_at <= clock_timestamp()")
+        save_email_code(cursor, registration_id, code, data.login_hash, email, "register",
+                        password_hash=hash_password(data.password_hash), handle=handle)
+    send_code(email, code)
+    response.headers["Cache-Control"] = "no-store"
+    return {"registration_id": registration_id}
+
+
+@app.post("/auth/register/verify", status_code=201)
+def verify_registration(request: Request, response: Response, data: RegistrationCode = Form()):
+    limit_ip_attempt("register_ip", request)
     try:
-        with closing(connect()) as connection:
-            with connection:
-                with connection.cursor() as cursor:
-                    cursor.execute(
-                        "INSERT INTO users (login_hash, password_hash, handle) VALUES (%s, %s, %s)",
-                        (data.login_hash, stored_hash, handle),
-                    )
+        with closing(connect()) as connection, connection, connection.cursor() as cursor:
+            row = consume_email_code(request, cursor, data.registration_id, data.code, "register")
+            if row is not None:
+                cursor.execute(
+                    "INSERT INTO users (login_hash, password_hash, handle, email, email_verified) "
+                    "VALUES (%s, %s, %s, %s, TRUE)", row,
+                )
+                return start_session(row[0], response)
     except psycopg2.errors.UniqueViolation as error:
         if error.diag.constraint_name == "users_handle_idx":
             raise HTTPException(409, "This channel handle is already taken.") from error
+        if error.diag.constraint_name == "users_email_idx":
+            raise HTTPException(409, "This email is already registered.") from error
         raise HTTPException(409, "Username already exists") from error
-    return start_session(data.login_hash, response)
+    raise HTTPException(400, "Invalid or expired code. Go back to request a new one.")
 
 
 @app.post("/auth/login")
 def login(request: Request, response: Response, data: Credentials = Form()):
-    limit_login_from_ip(request)
+    limit_ip_attempt("login_ip", request)
     limit_attempt("login", data.login_hash)
-    with closing(connect()) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT password_hash FROM users WHERE login_hash = %s", (data.login_hash,))
-            row = cursor.fetchone()
-    stored_hash = row[0] if row else "0" * 64
-    valid = password_matches(data.password_hash, stored_hash)
-    if row is None or not valid:
-        raise HTTPException(401, "not logged in", headers={"WWW-Authenticate": "Bearer"})
+    with closing(connect()) as connection, connection, connection.cursor() as cursor:
+        # Serialize credential checks and session issuance with password changes.
+        cursor.execute("SELECT password_hash FROM users WHERE login_hash = %s FOR UPDATE", (data.login_hash,))
+        row = cursor.fetchone()
+        stored_hash = row[0] if row else "0" * 64
+        if not password_matches(data.password_hash, stored_hash) or row is None:
+            raise HTTPException(401, "not logged in", headers={"WWW-Authenticate": "Bearer"})
+        if not stored_hash.startswith(ARGON2ID_PREFIX):
+            cursor.execute("UPDATE users SET password_hash = %s WHERE login_hash = %s",
+                           (hash_password(data.password_hash), data.login_hash))
+        return start_session(data.login_hash, response)
 
-    if not stored_hash.startswith(ARGON2ID_PREFIX):
-        upgraded_hash = hash_password(data.password_hash)
+
+def limit_password_check(request, token):
+    limit_ip_attempt("login_ip", request)
+    login_hash = me(token)["login_hash"]
+    limit_attempt("login", login_hash)
+    return login_hash
+
+
+def lock_account(cursor, login_hash, token):
+    cursor.execute("SELECT password_hash FROM users WHERE login_hash = %s FOR UPDATE", (login_hash,))
+    row = cursor.fetchone()
+    if row is None or session_user(token) != login_hash:
+        raise HTTPException(401, "not logged in")
+    return row[0]
+
+
+@app.post("/auth/password/change")
+def change_password(request: Request, response: Response, data: PasswordChange = Form(), token=Depends(user_token)):
+    login_hash = limit_password_check(request, token)
+    with closing(connect()) as connection, connection, connection.cursor() as cursor:
+        if not password_matches(data.current_password_hash, lock_account(cursor, login_hash, token)):
+            raise HTTPException(400, "Incorrect current password.")
+        cursor.execute("UPDATE users SET password_hash = %s WHERE login_hash = %s",
+                       (hash_password(data.new_password_hash), login_hash))
+        cursor.execute("DELETE FROM pending_email_verifications WHERE purpose = 'change' AND login_hash = %s",
+                       (login_hash,))
+        # Revoke sessions before releasing the credential row lock.
+        with token_lock:
+            session_versions[login_hash] = secrets.token_hex(16)
+    return logout(response, token)
+
+
+@app.post("/auth/email/change", status_code=202)
+def change_email(request: Request, response: Response, data: EmailChange = Form(), token=Depends(user_token)):
+    login_hash = limit_password_check(request, token)
+    email = data.email.lower()
+    with closing(connect()) as connection, connection, connection.cursor() as cursor:
+        if not password_matches(data.current_password_hash, lock_account(cursor, login_hash, token)):
+            raise HTTPException(400, "Incorrect current password.")
+        verification_id, code = prepare_email_code(email)
+        cursor.execute("DELETE FROM pending_email_verifications WHERE purpose = 'change' AND login_hash = %s",
+                       (login_hash,))
+        save_email_code(cursor, verification_id, code, login_hash, email, "change")
+    send_code(email, code)
+    response.headers["Cache-Control"] = "no-store"
+    return {"verification_id": verification_id}
+
+
+@app.post("/auth/email/change/verify")
+def verify_email_change(request: Request, response: Response, data: EmailChangeCode = Form(), token=Depends(user_token)):
+    limit_ip_attempt("register_ip", request)
+    login_hash = me(token)["login_hash"]
+    try:
         with closing(connect()) as connection, connection, connection.cursor() as cursor:
-            cursor.execute("UPDATE users SET password_hash = %s WHERE login_hash = %s AND password_hash = %s",
-                           (upgraded_hash, data.login_hash, stored_hash))
-    return start_session(data.login_hash, response)
+            lock_account(cursor, login_hash, token)
+            row = consume_email_code(request, cursor, data.verification_id, data.code, "change", login_hash)
+            if row is not None:
+                cursor.execute("UPDATE users SET email = %s, email_verified = TRUE WHERE login_hash = %s",
+                               (row[3], login_hash))
+                response.headers["Cache-Control"] = "no-store"
+                return {"email_verified": True}
+    except psycopg2.errors.UniqueViolation as error:
+        raise HTTPException(409, "This email is already registered.") from error
+    raise HTTPException(400, "Invalid or expired code. Go back to request a new one.")
 
 
 @app.get("/auth/me")

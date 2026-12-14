@@ -214,7 +214,8 @@ def serve(name):
             await media.commit.aio()
         if name == "auth" and request.url.path == "/auth/refresh":
             return response
-        if response.status_code < 400 and (request.method in ("POST", "DELETE") or request.url.path == "/feed"):
+        auth_write = name == "auth" and getattr(request.state, "auth_db_write", False)
+        if auth_write or (response.status_code < 400 and (request.method in ("POST", "DELETE") or request.url.path == "/feed")):
             video_write = request.url.path.startswith("/videos/")
             if name == "upload" and not video_write and (request.url.path != "/upload" or response.status_code != 200):
                 return response
@@ -370,7 +371,8 @@ def frontend():
     async def api(request: Request, service: str, path: str):
         if service not in ("auth", "upload", "video"):
             raise HTTPException(404)
-        if service == "auth" and path not in ("register", "login", "logout", "me", "refresh", "channel", "channels"):
+        if service == "auth" and path not in ("register", "register/verify", "password/change", "email/change",
+                                             "email/change/verify", "login", "logout", "me", "refresh", "channel", "channels"):
             raise HTTPException(404)
         return await proxy(request, "backend-" + service, ("/auth/" if service == "auth" else "/") + path)
 

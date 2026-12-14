@@ -7,7 +7,22 @@ ALTER TABLE users
     ADD COLUMN IF NOT EXISTS channel_id UUID NOT NULL DEFAULT gen_random_uuid(),
     ADD COLUMN IF NOT EXISTS handle TEXT NOT NULL DEFAULT ('user_' || replace(gen_random_uuid()::text, '-', '')),
     ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT '',
-    ADD COLUMN IF NOT EXISTS bio TEXT NOT NULL DEFAULT '';
+    ADD COLUMN IF NOT EXISTS bio TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS email TEXT,
+    ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE UNIQUE INDEX IF NOT EXISTS users_channel_id_idx ON users (channel_id);
 CREATE UNIQUE INDEX IF NOT EXISTS users_handle_idx ON users (handle);
+CREATE UNIQUE INDEX IF NOT EXISTS users_email_idx ON users (email);
+
+CREATE TABLE IF NOT EXISTS pending_email_verifications (
+    id TEXT PRIMARY KEY,
+    login_hash TEXT NOT NULL,
+    purpose TEXT NOT NULL CHECK (purpose IN ('register', 'change')),
+    password_hash TEXT,
+    handle TEXT,
+    email TEXT NOT NULL,
+    code_digest TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    attempts_left SMALLINT NOT NULL DEFAULT 5
+);

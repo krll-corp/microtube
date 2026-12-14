@@ -13,7 +13,7 @@ from copilot.session import ModelCapabilitiesOverride, ModelSupportsOverride
 from playwright.async_api import async_playwright, expect
 
 from fixture_videos import make_visual_clip, seed_videos
-from support import PROJECT, ROOT, account, account_credentials, address, child_environment
+from support import PROJECT, ROOT, account, account_credentials, address, child_environment, registration_code, registration_fields
 
 
 def provider_settings():
@@ -182,15 +182,17 @@ class VisualTests(unittest.IsolatedAsyncioTestCase):
         auth = address("auth")
         await self.page.goto(auth)
         username = self.page.get_by_label("Username")
-        password = self.page.get_by_label("Password")
+        password = self.page.get_by_label("Password", exact=True)
+        email = "fixture-visual-user@example.invalid"
 
         async def fill_form():
             await username.fill("fixture-visual-user")
             await password.fill("fixture-visual-password")
             await self.page.get_by_label("Channel handle").fill("@fixture_visual_user")
+            await self.page.get_by_label("Email (registration)").fill(email)
 
         await self.step("Prepare a new account", [
-            ("Fill Username, Password and Channel handle", fill_form),
+            ("Fill the registration fields", fill_form),
             ("Open Home", self.link("Home").click),
         ], lambda: expect(username).to_have_value("fixture-visual-user"))
 
@@ -200,9 +202,14 @@ class VisualTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 200)
             await expect(self.link("Upload")).to_be_visible()
 
-        await self.step("Register the new account", [
+        await self.step("Request a registration code", [
             ("Click Register", self.button("Register").click),
             ("Click Sign in", self.button("Sign in").click),
+        ], lambda: expect(self.page.get_by_label("Email code")).to_be_visible())
+        await self.page.get_by_label("Email code").fill(await asyncio.to_thread(registration_code, email))
+        await self.step("Confirm the email address", [
+            ("Click Verify email", self.button("Verify email").click),
+            ("Click Back", self.button("Back").click),
         ], signed_in)
 
         await self.step("Open the upload form", [
@@ -311,7 +318,7 @@ class VisualTests(unittest.IsolatedAsyncioTestCase):
 
         async def sign_in():
             await self.page.get_by_label("Username").fill(username)
-            await self.page.get_by_label("Password").fill(password)
+            await self.page.get_by_label("Password", exact=True).fill(password)
             await self.button("Sign in").click()
 
         async def signed_in():
@@ -440,8 +447,13 @@ class VisualTests(unittest.IsolatedAsyncioTestCase):
         ], dark_catalog)
 
     async def test_keyboard(self):
+        auth = address("auth") + "/api/auth/"
+        data = registration_fields(account_credentials())
+        pending = await self.context.request.post(auth + "register", form=data)
+        self.assertEqual(pending.status, 202)
+        fields = {**(await pending.json()), "code": await asyncio.to_thread(registration_code, data["email"])}
         response = await self.context.request.post(
-            address("auth") + "/api/auth/register", form=account_credentials(),
+            auth + "register/verify", form=fields,
         )
         self.assertEqual(response.status, 201)
         await self.open_catalog()

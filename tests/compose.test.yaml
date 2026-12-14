@@ -17,6 +17,13 @@ services:
     ports: !override ["127.0.0.1::80"]
   backend-auth:
     ports: !reset []
+    environment:
+      PYTHONPATH: /fixtures:/shared
+      GMAIL_ADDRESS: fixture@example.invalid
+      GMAIL_APP_PASSWORD: fixture
+      AUTH_EMAIL_CODE_SECRET: fixture-only-email-secret-for-ci
+    volumes:
+      - ./tests/fixture_smtp.py:/fixtures/smtplib.py:ro
   backend-upload:
     ports: !reset []
   backend-video:

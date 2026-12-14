@@ -7,7 +7,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request
 
-from support import account, address, client, compose, make_clip, request, upload
+from support import account, address, client, compose, make_clip, register_account, registration_code, request, upload
 
 
 class AuthTests(unittest.TestCase):
@@ -23,7 +23,7 @@ class AuthTests(unittest.TestCase):
         return request(self.opener, "auth", f"/api/auth/{route}", data=data, status=status, headers=headers)
 
     def register(self, status=201):
-        return self.auth("register", self.credentials(), status)
+        return register_account(self.opener, self.credentials(), status)
 
     def credentials(self, password=None):
         return {"login_hash": self.login_hash, "password_hash": password or self.password_hash}
@@ -36,8 +36,15 @@ class AuthTests(unittest.TestCase):
         ).stdout.strip()
 
     def test_registration_sets_a_session_cookie(self):
+        email = self.login_hash + "@example.invalid"
+        pending, headers = self.auth("register", {**self.credentials(), "email": email}, status=202)
+        self.assertNotIn("Set-Cookie", headers)
         self.auth("me", status=401)
-        _, headers = self.register()
+        code = registration_code(email)
+        fields = {**json.loads(pending), "code": code}
+        self.auth("register/verify", {**fields, "code": f"{(int(code) + 1) % 1_000_000:06d}"}, status=400)
+        _, headers = self.auth("register/verify", fields, status=201)
+        self.auth("register/verify", fields, status=400)
         cookie = headers["Set-Cookie"].lower()
         self.assertIn("microtube_token=", cookie)
         self.assertIn("httponly", cookie)
@@ -51,7 +58,7 @@ class AuthTests(unittest.TestCase):
     def test_registration_salts_identical_passwords(self):
         self.register()
         other = token_hex(32)
-        self.auth("register", {**self.credentials(), "login_hash": other}, status=201)
+        register_account(self.opener, {**self.credentials(), "login_hash": other})
         query = "SELECT password_hash FROM users WHERE login_hash = :'login_hash';"
         first_hash = self.users_sql(query)
         second_hash = self.users_sql(query, login_hash=other)
@@ -74,7 +81,7 @@ class AuthTests(unittest.TestCase):
 
     def test_channel_search_returns_link_fields(self):
         handle = "channel_" + token_hex(8)
-        self.auth("register", {**self.credentials(), "handle": handle}, status=201)
+        register_account(self.opener, {**self.credentials(), "handle": handle})
         query = urlencode({"q": "@" + handle.upper()})
         body, _ = request(client(), "main", f"/api/auth/channels?{query}")
         self.assertEqual(json.loads(body), [{"handle": handle, "name": handle}])
@@ -112,6 +119,37 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(json.loads(self.auth("me")[0]), {"login_hash": self.login_hash})
         self.auth("logout", {})
         self.auth("me", status=401, headers={"Authorization": f"Bearer {token}"})
+
+    def test_password_change_revokes_existing_sessions(self):
+        first = json.loads(self.register()[0])["token"]
+        second = json.loads(self.auth("login", self.credentials())[0])["token"]
+        new_password = token_hex(32)
+        change = {"current_password_hash": self.password_hash, "new_password_hash": new_password}
+        self.auth("password/change", {**change, "current_password_hash": token_hex(32)}, status=400)
+        self.auth("password/change", change)
+        for token in (first, second):
+            self.auth("refresh", {}, status=401, headers={"Authorization": f"Bearer {token}"})
+        self.auth("login", self.credentials(), status=401)
+        self.auth("login", self.credentials(new_password))
+
+    def test_email_changes_only_after_owner_confirms_code(self):
+        self.register()
+        email = token_hex(8) + "@example.invalid"
+        data = {"email": email.upper(), "current_password_hash": self.password_hash}
+        self.auth("email/change", {**data, "current_password_hash": token_hex(32)}, status=400)
+        pending, _ = self.auth("email/change", data, status=202)
+        self.assertEqual(self.users_sql("SELECT email FROM users WHERE login_hash = :'login_hash';"),
+                         self.login_hash + "@example.invalid")
+
+        code = registration_code(email)
+        fields = {**json.loads(pending), "code": code}
+        other = account()
+        request(other, "auth", "/api/auth/email/change/verify", data=urlencode(fields).encode(), status=400)
+        self.auth("email/change/verify", {**fields, "code": f"{(int(code) + 1) % 1_000_000:06d}"}, status=400)
+        self.auth("email/change/verify", fields)
+        self.auth("email/change/verify", fields, status=400)
+        query = "SELECT email FROM users WHERE login_hash = :'login_hash' AND email_verified;"
+        self.assertEqual(self.users_sql(query), email)
 
 
 class UploadTests(unittest.TestCase):
