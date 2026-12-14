@@ -11,7 +11,9 @@ class Embeddings(BaseHTTPRequestHandler):
         if self.path != "/emails":
             return self.send_error(404)
         mail = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        self.codes[mail["to"]] = re.search(r"\b[0-9]{6}\b", mail["text"]).group()
+        code = re.search(r"\b[0-9]{6}\b", mail["text"])
+        if code:
+            self.codes[mail["to"], mail["subject"]] = code.group()
         self.reply({})
 
     def do_GET(self):
@@ -24,7 +26,9 @@ class Embeddings(BaseHTTPRequestHandler):
             text = parse_qs(url.query).get("text", [""])[0]
             result = ([1.0, 0.0] if text == "forest" else [0.0, 1.0]) + [0.0] * 766
         elif url.path == "/email-code":
-            result = self.codes.get(parse_qs(url.query)["email"][0])
+            fields = parse_qs(url.query)
+            subject = fields.get("subject", ["Verify your MicroTube email address"])[0]
+            result = self.codes.get((fields["email"][0], subject))
         else:
             self.send_error(404)
             return

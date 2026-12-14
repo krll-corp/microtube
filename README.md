@@ -137,13 +137,19 @@ Existing channel URLs with UUIDs remain valid. A signed-in
 user's Account link opens their channel with controls for editing the profile,
 editing video metadata and thumbnails, and deleting their videos. In Account
 settings, expand **Change password** or **Change email**. Both require the current
-password. Password changes revoke every existing session.
+password. To change the password, confirm the code sent to the account's
+verified address. A confirmed change revokes every existing session.
 
 Registration collects an email address and sends a six-digit code through
 Gmail SMTP. Verify the email to create the account and sign in. The code expires
 after ten minutes and permits five attempts. An email change uses the same
 code flow and takes effect once the new address is confirmed. Existing users
 can sign in and add an email with their current credentials.
+
+On the sign-in page, choose **Forgot password?** and enter the verified email
+on the account. Enter the six-digit code and the new password twice. The code
+expires after ten minutes and permits five attempts. A successful reset signs
+out existing sessions. Use the new password to sign in again.
 
 Set `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` and `AUTH_EMAIL_CODE_SECRET` in `.env` for
 Compose or in the `microtube` secret for Modal. Use at least 32 random characters
@@ -175,7 +181,6 @@ the app over HTTPS. [Authentication details](AGENTS.md#authentication)
 
 - The monitor checks HTTP availability. Use Compose logs for indexing and
   database issues.
-- Account recovery through verified email is planned.
 
 ## API quick reference
 
@@ -202,7 +207,10 @@ writes require a matching Origin.
 | Auth | `POST /auth/refresh` | Renews a valid session and updates its cookie |
 | Auth | `POST /auth/register` | Sends an email code and returns a registration ID with `202` |
 | Auth | `POST /auth/register/verify` | Creates the account and issues a session after confirmation |
-| Auth | `POST /auth/password/change` | Checks the current password, updates it and revokes sessions |
+| Auth | `POST /auth/password/change` | Checks the current password and sends a confirmation code |
+| Auth | `POST /auth/password/change/verify` | Confirms and saves the new password for the signed-in account |
+| Auth | `POST /auth/password/reset` | Takes an email and returns a verification ID with `202` |
+| Auth | `POST /auth/password/reset/verify` | Checks the code, updates the password and revokes sessions |
 | Auth | `POST /auth/email/change` | Checks the current password and sends a code to the new address |
 | Auth | `POST /auth/email/change/verify` | Confirms and saves the address for the signed-in account |
 | Text | `GET /search?req=fox&limit=20` | Ranked results for a signed-in user |
@@ -238,8 +246,8 @@ pgvector database, apply the feed and playback position schema with
 docker compose exec -T db-videos sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < db/videos/recommendations.sql
 ```
 
-Apply the users schema to an existing Compose volume before enabling email
-verification. This adds the email and registration fields in place.
+Apply the users schema to an existing Compose volume before using email
+verification or password recovery. The update runs in place.
 
 ```sh
 docker compose exec -T db-users sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < db/users/init.sql

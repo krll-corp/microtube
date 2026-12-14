@@ -82,13 +82,13 @@ def account_credentials(username=None, password="ci-password"):
     }
 
 
-def registration_code(email):
+def registration_code(email, *, subject="Verify your MicroTube email address"):
     source = (
         "import sys; from urllib.parse import urlencode; from urllib.request import urlopen; "
         "print(urlopen('http://backend-ai-text:4001/email-code?' + "
-        "urlencode({'email': sys.argv[1]}), timeout=5).read().decode())"
+        "urlencode({'email': sys.argv[1], 'subject': sys.argv[2]}), timeout=5).read().decode())"
     )
-    return json.loads(compose("exec", "-T", "backend-auth", "python", "-c", source, email,
+    return json.loads(compose("exec", "-T", "backend-auth", "python", "-c", source, email, subject,
                               capture_output=True, text=True).stdout)
 
 

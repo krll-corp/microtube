@@ -232,10 +232,14 @@ gradients and avatars from older implementations are not design precedent.
   A credential-format change needs an agreed migration and compatible callers.
 - Auth issues random tokens with a default one-hour lifetime. Compose stores
   them in memory. Modal shares them through a Dict. Password changes require
-  the current password and revoke sessions using a per-account version.
+  the current password and a code sent to the verified address. Completing a
+  password change revokes sessions using a per-account version.
 - Email changes require an active session, the current password and a one-time
   code sent to the new address. Admin-assigned addresses start unverified.
   Keep email addresses and verification state out of public channel responses.
+- Password recovery sends a one-time code to the account's verified address.
+  The request returns the same response shape for every address. Completing
+  the reset invalidates existing sessions and requires signing in again.
 - The browser uses the HttpOnly `microtube_token` cookie; API clients can use a
   Bearer header. Cookie-authenticated writes check the request Origin.
 - The auth UI submits hashes with `fetch` via its same-origin `/api/auth/` proxy

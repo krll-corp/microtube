@@ -12,6 +12,8 @@ LIMITS = {
     "register": (int(os.getenv("AUTH_REGISTER_LIMIT", "5")), 15 * 60),
     "register_email": (5, 15 * 60),
     "register_ip": (60, 15 * 60),
+    "reset_email": (5, 15 * 60),
+    "password_code_ip": (60, 15 * 60),
     "login": (int(os.getenv("AUTH_LOGIN_LIMIT", "20")), 5 * 60),
     "login_ip": (int(os.getenv("AUTH_LOGIN_IP_LIMIT", "60")), 5 * 60),
 }

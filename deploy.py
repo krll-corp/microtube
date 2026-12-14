@@ -371,8 +371,9 @@ def frontend():
     async def api(request: Request, service: str, path: str):
         if service not in ("auth", "upload", "video"):
             raise HTTPException(404)
-        if service == "auth" and path not in ("register", "register/verify", "password/change", "email/change",
-                                             "email/change/verify", "login", "logout", "me", "refresh", "channel", "channels"):
+        if service == "auth" and path not in ("register", "register/verify", "password/change", "password/change/verify",
+                                             "password/reset", "password/reset/verify", "email/change", "email/change/verify",
+                                             "login", "logout", "me", "refresh", "channel", "channels"):
             raise HTTPException(404)
         return await proxy(request, "backend-" + service, ("/auth/" if service == "auth" else "/") + path)
 

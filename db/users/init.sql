@@ -18,7 +18,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS users_email_idx ON users (email);
 CREATE TABLE IF NOT EXISTS pending_email_verifications (
     id TEXT PRIMARY KEY,
     login_hash TEXT NOT NULL,
-    purpose TEXT NOT NULL CHECK (purpose IN ('register', 'change')),
+    purpose TEXT NOT NULL CONSTRAINT pending_email_verifications_valid_purpose
+        CHECK (purpose IN ('register', 'change', 'password_change', 'reset')),
     password_hash TEXT,
     handle TEXT,
     email TEXT NOT NULL,
@@ -26,3 +27,16 @@ CREATE TABLE IF NOT EXISTS pending_email_verifications (
     expires_at TIMESTAMPTZ NOT NULL,
     attempts_left SMALLINT NOT NULL DEFAULT 5
 );
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint
+               WHERE conrelid = 'pending_email_verifications'::regclass
+                 AND conname = 'pending_email_verifications_purpose_check') THEN
+        ALTER TABLE pending_email_verifications
+            DROP CONSTRAINT pending_email_verifications_purpose_check,
+            ADD CONSTRAINT pending_email_verifications_valid_purpose
+                CHECK (purpose IN ('register', 'change', 'password_change', 'reset'));
+    END IF;
+END;
+$$;
