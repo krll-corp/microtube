@@ -289,14 +289,14 @@ volume as described under [PostgreSQL 18 on Modal](#postgresql-18-on-modal).
 python3.13 deploy.py
 ```
 
-After the first run, deployments can also use `modal deploy --strategy rolling deploy.py`.
 GitHub Actions can authenticate using the `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`
 repository secrets. Application credentials live in the named Modal secret.
 
 Run the `cd` workflow manually from GitHub Actions after configuring these secrets.
 Deployments run one at a time. The workflow uses Python 3.13 and Modal SDK 1.6.4,
-deploys with the rolling strategy from `deploy.py`, and checks service readiness
-through Modal before checking the public pages, assets, catalog and API health.
+deploys with the rolling strategy from `deploy.py`, applies the database
+schemas, and publishes the public catalog before checking service readiness,
+public pages, assets, catalog, guest feed and API health.
 The JavaScript check compares the served `app.js` with the output of the same
 minifier used by the frontend image build.
 The public URL comes from Modal and appears in the job summary. The checks use
@@ -327,8 +327,14 @@ that verified connection with `channel_binding=disable` because libpq's
 certificate-digest binding is incompatible with ML-DSA. [PostgreSQL 18 configuration](#postgresql-18-on-modal)
 
 The deployment config allows services to scale to zero. The general CPU
-idle window is 10 minutes. Databases and the upload processing function
-use a 60-second window. AI containers use Modal's minimum of 2 seconds.
+and database idle window is 10 minutes. The upload processing function uses
+a 60-second window. AI containers use Modal's minimum of 2 seconds.
+The video API uses a CPU memory snapshot for its initialized ASGI app and
+opens PostgreSQL connections when handling requests.
+The Modal frontend embeds up to 24 shuffled video cards in the guest homepage
+HTML from the public catalog on the media volume. Scrolling reuses the same
+seed. Published thumbnails can be read from the volume by the frontend.
+Uploads, edits and deletions refresh the public catalog in the background.
 Modal Dict stores sessions with the same one-hour expiry across restarts.
 Media, PostgreSQL and model weights persist in separate Modal Volumes v2.
 Upload normalization runs in a dedicated CPU function.
@@ -336,8 +342,9 @@ Uploads trigger background indexing, with three retries for failed jobs.
 AI monitor checks report deployment availability
 without starting GPU containers. This is an experimental database deployment on
 Modal's snapshot filesystem. The deploy command uses `--strategy rolling`.
-Modal applies the SQL schema when each database container starts, including on
-existing volumes.
+Each database records the applied SQL revision in its volume. A normal cold
+start reuses that revision. Fresh volumes and releases with changed SQL apply
+the schema before serving queries, including during a rolling release.
 Modal limits each HTTP request body to 4 GiB, including multipart overhead.
 
 Compose and Modal minify JavaScript, including inline scripts, when building

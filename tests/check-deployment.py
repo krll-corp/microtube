@@ -18,7 +18,7 @@ from deploy import app
 
 FUNCTIONS = (
     "frontend", "backend-auth", "backend-upload", "backend-video", "backend-text",
-    "backend-indexing", "backend-ai-video", "backend-ai-text",
+    "backend-indexing", "backend-ai-video", "backend-ai-text", "backend-publish-catalog",
 )
 
 
@@ -58,8 +58,9 @@ def expected_script_digest():
 
 
 def check_http(url, expected_digest):
+    home = get(url + "/", "text/html")
     for path in ("/", "/auth/", "/monitor/"):
-        html = get(url + path, "text/html")
+        html = home if path == "/" else get(url + path, "text/html")
         if b"microtube" not in html.lower():
             raise RuntimeError(f"Unexpected HTML at {path}")
         if b'href="/shared/icons/favicon.png"' not in html:
@@ -83,9 +84,12 @@ def check_http(url, expected_digest):
     script = get(url + "/app.js", "text/javascript")
     if sha256(script).digest() != expected_digest:
         raise RuntimeError("The frontend is serving a different app.js")
-    catalog = json.loads(get(url + "/api/video/catalog?limit=1", "application/json"))
-    if not isinstance(catalog, dict) or not isinstance(catalog.get("items"), list):
-        raise RuntimeError("The catalog returned an invalid response")
+    for name in ("catalog", "feed"):
+        listing = json.loads(get(url + f"/api/video/{name}?limit=1", "application/json"))
+        if not isinstance(listing, dict) or not isinstance(listing.get("items"), list):
+            raise RuntimeError(f"The {name} returned an invalid response")
+        if name == "feed" and listing["items"] and b'class="video-card" href="/?video=' not in home:
+            raise RuntimeError("The guest homepage did not render video links in its HTML")
     for name in ("auth-api", "video-api", "text-api"):
         result = json.loads(get(url + "/checks/" + name, "application/json"))
         if result.get("status") != "ok":

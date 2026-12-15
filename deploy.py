@@ -4,12 +4,14 @@ import json
 import logging
 import os
 import re
+from hashlib import sha256
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from ipaddress import ip_address
 from pathlib import Path
 import secrets
 import subprocess
 import sys
+from time import monotonic
 
 import modal
 
@@ -70,7 +72,7 @@ gpu = dict(image=gpu_image, secrets=[credentials], gpu=os.getenv("MICROTUBE_GPU"
 
 
 @app.cls(image=pg_image, secrets=[credentials], volumes={"/data": postgres},
-         cpu=0.125, memory=256, max_containers=1, scaledown_window=60)
+         cpu=0.125, memory=256, min_containers=0, max_containers=1, scaledown_window=600)
 class Database:
     name: str = modal.parameter()
 
@@ -125,19 +127,36 @@ class Database:
         subprocess.run([*self.pg, "pg_ctl", "-D", str(self.directory), "-l", "/tmp/postgres.log", "-w", "start",
                         "-o", f"-c listen_addresses='*' -c shared_buffers=32MB -c max_connections=40 "
                               f"-c ssl=on -c ssl_cert_file={certificate} -c ssl_key_file={key}{tls_options}"], check=True)
+        # A rolling release can receive traffic before CD calls migrate().
+        self.ensure_schema()
+
+    def ensure_schema(self):
+        schemas = sorted((Path("/app/db") / self.name).glob("*.sql"))
+        revision = sha256(b"".join(sha256(schema.read_bytes()).digest() for schema in schemas)).hexdigest()
+        marker = self.directory / ".microtube-schema"
+        if marker.is_file() and marker.read_text() == revision:
+            return revision
+
         exists = subprocess.run([*self.pg, "psql", "-U", "admin", "-At", "-v", f"name={self.name}",
                                  "-v", "ON_ERROR_STOP=1", "postgres"],
                                 input="SELECT 1 FROM pg_database WHERE datname = :'name';",
                                 check=True, capture_output=True, text=True).stdout.strip()
         if not exists:
-            if pg18:
+            if os.environ["PG_MAJOR"] == "18":
                 raise RuntimeError(f"The migrated PostgreSQL 18 cluster is missing the {self.name} database")
             subprocess.run([*self.pg, "createdb", "-U", "admin", self.name], check=True)
-        for schema in sorted((Path("/app/db") / self.name).glob("*.sql")):
+        for schema in schemas:
             subprocess.run([*self.pg, "psql", "-U", "admin", "-d", self.name,
                             "-v", "ON_ERROR_STOP=1", "-f", str(schema)], check=True)
+        pending = marker.with_suffix(".tmp")
+        pending.write_text(revision)
+        pending.replace(marker)
         postgres.commit()
-        modal.Cls.from_name(app.name, "Database")(name=self.name).ready.autoscaler.update(min_containers=0)
+        return revision
+
+    @modal.method()
+    def migrate(self):
+        return self.ensure_schema()
 
     @modal.method()
     def ready(self):
@@ -186,8 +205,6 @@ def serve(name):
     from fastapi.responses import JSONResponse
 
     module = load_service(name)
-    if name == "video":
-        Database(name="videos").ready.remote()
     if name == "auth":
         module.app.mount("/", module.internal)
     if name == "upload":
@@ -206,23 +223,29 @@ def serve(name):
         if host:
             request.scope["headers"] = [(key, value) for key, value in request.scope["headers"] if key != b"host"]
             request.scope["headers"].append((b"host", host.encode("ascii")))
-        video_files = name == "video" and request.url.path not in ("/progress", "/sitemap.xml")
-        if video_files or name == "ai/video":
+        path = request.url.path
+        reads_video_files = name == "video" and (
+            path in ("/metadata", "/thumbnail") or (path == "/videos" and "id" in request.query_params)
+        )
+        if reads_video_files or name == "ai/video":
             await media.reload.aio()
         response = await call_next(request)
-        if video_files:
+        if name == "video" and getattr(request.state, "thumbnail_written", False):
             await media.commit.aio()
-        if name == "auth" and request.url.path == "/auth/refresh":
+        if name == "auth" and path == "/auth/refresh":
             return response
         auth_write = name == "auth" and getattr(request.state, "auth_db_write", False)
-        if auth_write or (response.status_code < 400 and (request.method in ("POST", "DELETE") or request.url.path == "/feed")):
-            video_write = request.url.path.startswith("/videos/")
-            if name == "upload" and not video_write and (request.url.path != "/upload" or response.status_code != 200):
+        feed_write = name == "video" and getattr(request.state, "feed_written", False)
+        if auth_write or (response.status_code < 400 and (request.method in ("POST", "DELETE") or feed_write)):
+            video_write = path.startswith("/videos/")
+            if name == "upload" and not video_write and (path != "/upload" or response.status_code != 200):
                 return response
             database = "users" if name == "auth" else "videos"
             await Database(name=database).flush.remote.aio()
-            if name == "upload" and request.method == "POST":
-                await backend_indexing.spawn.aio()
+            if name == "upload":
+                await backend_publish_catalog.spawn.aio()
+                if request.method == "POST":
+                    await backend_indexing.spawn.aio()
         return response
 
     return module.app
@@ -234,10 +257,33 @@ def backend_auth():
     return serve("auth")
 
 
-@app.function(**cpu, name="backend-video", volumes={"/videos": media})
+# Prepare the ASGI app before the snapshot. Database connections are opened by handlers.
+video_app = serve("video") if not modal.is_local() and os.getenv("MICROTUBE_PRELOAD_VIDEO") else None
+
+
+@app.function(**cpu, name="backend-video", volumes={"/videos": media},
+              enable_memory_snapshot=True, env={"MICROTUBE_PRELOAD_VIDEO": "1"})
 @modal.asgi_app()
 def backend_video():
-    return serve("video")
+    return video_app if video_app is not None else serve("video")
+
+
+@app.function(**{**cpu, "max_containers": 1, "scaledown_window": 60},
+              name="backend-publish-catalog", volumes={"/videos": media}, retries=3)
+def backend_publish_catalog():
+    from contextlib import closing
+
+    import psycopg2
+    from microtube_catalog import publish_catalog
+    from microtube_services import database_options
+
+    with closing(psycopg2.connect(database="videos", user=os.environ["POSTGRES_USER"],
+                                  password=os.environ["POSTGRES_PASSWORD"], connect_timeout=5,
+                                  **database_options("videos"))) as connection, connection, connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtext('microtube:catalog'))")
+        count = publish_catalog(cursor)
+        media.commit()
+        return count
 
 
 @app.function(**{**cpu, "max_containers": 1, "memory": 512}, name="backend-upload", volumes={"/videos": media})
@@ -251,6 +297,7 @@ def backend_upload():
 def backend_upload_process(owner_hash, key):
     def published():
         Database(name="videos").flush.remote()
+        backend_publish_catalog.spawn()
         backend_indexing.spawn()
 
     video_id = load_service("upload").process_upload(owner_hash, key, after_publish=published)
@@ -309,8 +356,10 @@ def frontend():
     from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, StreamingResponse
     from fastapi.staticfiles import StaticFiles
     from starlette.background import BackgroundTask
+    from microtube_auth import COOKIE_NAME
+    from microtube_catalog import public_catalog, render_guest_home
     from microtube_services import service_headers, service_url
-    from microtube_storage import playback_path
+    from microtube_storage import playback_path, thumbnail_path
 
     web = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     # Forward cookies from the current browser request only.
@@ -322,8 +371,9 @@ def frontend():
     media_idle = asyncio.Event()
     media_idle.set()
     media_readers = 0
+    catalog_loaded_at = monotonic()
 
-    class PlaybackFile(FileResponse):
+    class MediaFile(FileResponse):
         async def __call__(self, scope, receive, send):
             nonlocal media_readers
             path = Path(self.path)
@@ -342,6 +392,17 @@ def frontend():
                 media_readers -= 1
                 if not media_readers:
                     media_idle.set()
+
+    async def current_catalog():
+        nonlocal catalog_loaded_at
+        async with media_lock:
+            if not media_readers and monotonic() - catalog_loaded_at > 5:
+                catalog_loaded_at = monotonic()
+                try:
+                    await media.reload.aio()
+                except (modal.exception.Error, OSError):
+                    logging.warning("Could not reload the public catalog volume", exc_info=True)
+            return public_catalog()
 
     async def upstream(request, service, path):
         target = await asyncio.to_thread(service_url, service, "") + path
@@ -375,6 +436,16 @@ def frontend():
                                              "password/reset", "password/reset/verify", "email/change", "email/change/verify",
                                              "login", "logout", "me", "refresh", "channel", "channels"):
             raise HTTPException(404)
+        if service == "video" and path == "thumbnail" and request.method in ("GET", "HEAD"):
+            id = request.query_params.get("id")
+            catalog = await current_catalog()
+            if catalog and id in catalog and request.query_params.get("v") in (None, catalog[id][2]):
+                try:
+                    preview = thumbnail_path(id)
+                    if preview.is_file() and preview.stat().st_size:
+                        return MediaFile(preview, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"})
+                except (OSError, ValueError):
+                    pass
         return await proxy(request, "backend-" + service, ("/auth/" if service == "auth" else "/") + path)
 
     @web.get("/api/search")
@@ -406,7 +477,7 @@ def frontend():
         if not re.fullmatch(r"(?:master|720|1080|2160)\.m3u8|(?:720|1080|2160)(?:\.mp4|-(?:init\.mp4|[0-9]+\.m4s))", name):
             raise HTTPException(404)
         path = playback_path(prefix + suffix) / name
-        return PlaybackFile(path, media_type=types[path.suffix], headers={"Cache-Control": "public, max-age=3600"})
+        return MediaFile(path, media_type=types[path.suffix], headers={"Cache-Control": "public, max-age=3600"})
 
     @web.get("/app.js")
     def script():
@@ -455,6 +526,11 @@ def frontend():
             if session.status_code != 200:
                 raise HTTPException(503, "Authentication service unavailable")
         html = (Path("/app/frontend") / page / "app/index.html").read_text()
+        if (page == "main" and not request.cookies.get(COOKIE_NAME) and not request.headers.get("authorization")
+                and not {"video", "channel", "search"}.intersection(request.query_params)):
+            catalog = await current_catalog()
+            if catalog is not None:
+                html = html.replace("<p>Loading…</p>", render_guest_home(catalog), 1)
         config = "<script>window.MICROTUBE_URLS=" + json.dumps(routes) + ";</script>"
         return HTMLResponse(html.replace("<head>", "<head>" + config, 1), headers=headers)
 
@@ -469,5 +545,11 @@ if __name__ == "__main__":
                                                   "MICROTUBE_SERVICE_TOKEN": secrets.token_urlsafe(32)})
     subprocess.run([sys.executable, "-m", "modal", "deploy", "--strategy", "rolling",
                     str(Path(__file__).resolve())], check=True)
+    database = modal.Cls.from_name(app.name, "Database")
+    for name in ("users", "videos"):
+        revision = database(name=name).migrate.remote()
+        print(f"Database {name} schema ready ({revision[:12]})", flush=True)
+    cards = modal.Function.from_name(app.name, "backend-publish-catalog").remote()
+    print(f"Published {cards} public video cards", flush=True)
     modal.Function.from_name(app.name, "backend-indexing").spawn()
     print(modal.Function.from_name(app.name, "frontend").get_web_url())
