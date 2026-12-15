@@ -51,9 +51,9 @@ def require_video(id):
 
 
 @app.get("/thumbnail")
-def thumbnail(id: str = Query(pattern=r"^[A-Za-z0-9_-]{8}$")):
+def thumbnail(request: Request, id: str = Query(pattern=r"^[A-Za-z0-9_-]{8}$")):
     require_video(id)
-    path = read_thumbnail(id)
+    path, request.state.thumbnail_written = read_thumbnail(id)
     if path is None:
         raise HTTPException(404, "Preview unavailable", headers={"Cache-Control": "no-store"})
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"})
@@ -180,6 +180,7 @@ def save_progress(
 
 @app.get("/feed")
 def feed(
+    request: Request,
     limit: int = Query(default=24, ge=1, le=100),
     after: str | None = Query(default=None, pattern=r"^[A-Za-z0-9_-]{8}$"),
     seed: str | None = Query(default=None, pattern=r"^[a-f0-9]{16}$"),
@@ -199,7 +200,7 @@ def feed(
     with closing(connect()) as connection, connection:
         with connection.cursor() as cursor:
             if after is None and login_hash is not None:
-                pool = refresh_pool(cursor, login_hash)
+                pool, request.state.feed_written = refresh_pool(cursor, login_hash)
             if pool is not None:
                 rows = pool_page(cursor, login_hash, pool, after, limit + 1)
                 if after is None and not rows:

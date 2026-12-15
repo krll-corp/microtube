@@ -52,8 +52,8 @@ def refresh_pool(cursor, login_hash):
         cursor.execute("DELETE FROM user_feed WHERE login_hash = %s AND version < %s",
                        (login_hash, previous[0]))
     if created:
-        return created[0]
-    return previous[0] if previous else None
+        return created[0], True
+    return (previous[0] if previous else None), False
 
 
 def pool_page(cursor, login_hash, pool, after, limit):

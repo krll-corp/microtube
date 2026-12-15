@@ -12,11 +12,11 @@ def read_thumbnail(id):
         target = thumbnail_path(id)
         with thumbnail_lock:
             if target.is_file() and target.stat().st_size:
-                return target
+                return target, False
             path = find_video(id)
             if path is None:
-                return None
+                return None, False
             with open_video(path) as source, av.open(source, format="mp4") as container:
-                return save_thumbnail(id, encode_thumbnail(first_video_frame(container)))
+                return save_thumbnail(id, encode_thumbnail(first_video_frame(container))), True
     except (OSError, ValueError, av.FFmpegError):
-        return None
+        return None, False

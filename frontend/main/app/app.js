@@ -1,5 +1,6 @@
 (() => {
     const app = document.getElementById("app-main");
+    const guestGrid = app.querySelector(".video-grid[data-next]");
     const searchForm = document.getElementById("search-form");
     const searchInput = document.getElementById("global-search");
     const uploadLink = document.getElementById("upload-link");
@@ -32,7 +33,7 @@
         return false;
     }
 
-    let session = refreshSession();
+    let session = guestGrid ? Promise.resolve(false) : refreshSession();
     window.addEventListener("pageshow", event => {
         if (!event.persisted) return;
         session = refreshSession();
@@ -110,6 +111,10 @@
         const query = (params.get("search") || "").trim();
         searchInput.value = query;
         document.title = query ? `Search for “${query}” — MicroTube` : "MicroTube";
+        if (version === 1 && guestGrid && !query) {
+            loadGrid(guestGrid, app.querySelector(".catalog-status"), version, "/api/video/feed");
+            return;
+        }
         app.innerHTML = `<nav class="category-bar" aria-label="Feed">
             <a href="/" aria-current="page">Home</a></nav>
             ${query ? `<h1 class="search-heading">Search results for “${escapeHtml(query)}”</h1>` : ""}
@@ -125,10 +130,10 @@
     }
 
     function loadGrid(grid, status, version, endpoint, draw = card, first = null, empty = "No videos yet") {
-        let cursor = {};
+        let cursor = JSON.parse(grid.dataset.next || "{}");
         let loading = false;
-        let finished = false;
-        let visible = 0;
+        let finished = cursor === null;
+        let visible = grid.children.length;
         const observer = new IntersectionObserver(entries => {
             if (entries.some(entry => entry.isIntersecting)) loadNext();
         }, {rootMargin: "300px"});
@@ -162,7 +167,10 @@
             }
         }
 
-        loadNext();
+        if (!finished) {
+            if (visible) observer.observe(status);
+            else loadNext();
+        }
     }
 
     async function api(url, options) {
@@ -534,11 +542,16 @@
         route();
     });
     window.addEventListener("popstate", route);
+    function missingPreview(image) {
+        image.hidden = true;
+        image.nextElementSibling.hidden = false;
+    }
+
     app.addEventListener("error", event => {
-        if (event.target.matches(".thumbnail img")) {
-            event.target.hidden = true;
-            event.target.nextElementSibling.hidden = false;
-        }
+        if (event.target.matches(".thumbnail img")) missingPreview(event.target);
     }, true);
+    for (const image of app.querySelectorAll(".thumbnail img")) {
+        if (image.complete && !image.naturalWidth) missingPreview(image);
+    }
     route();
 })();
