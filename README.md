@@ -278,6 +278,7 @@ They cover registration through opening a newly uploaded video, guest and
 signed-in search, player controls, mobile layout and theme persistence, and
 keyboard navigation from search results to playing a related video. The review
 includes screenshots of file rejection, upload in progress and keyboard focus.
+The test cancels and retries a timed-out model request once.
 The artifact retains the browser action trace if the model cannot finish its review.
 
 Deploy the complete application to Modal with its Python SDK and an authenticated

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from copilot import CopilotClient, StdioRuntimeConnection
 from copilot.generated.rpc import PermissionDecisionReject
 from copilot.session import ModelCapabilitiesOverride, ModelSupportsOverride
+from copilot.session_events import ModelCallFailureData
 from playwright.async_api import async_playwright, expect
 
 from fixture_videos import make_visual_clip, seed_videos
@@ -73,12 +74,21 @@ class VisualTests(unittest.IsolatedAsyncioTestCase):
 
     async def new_session(self, max_output_tokens=32768):
         # Reasoning tokens share the completion budget with the action label.
-        return await self.copilot.create_session(
+        session = await self.copilot.create_session(
             model=self.model, provider={**self.provider, "max_output_tokens": max_output_tokens},
             available_tools=[],
             model_capabilities=ModelCapabilitiesOverride(supports=ModelSupportsOverride(vision=True)),
             on_permission_request=lambda req, inv: PermissionDecisionReject(),
         )
+        session.on(self.log_model_failure)
+        return session
+
+    def log_model_failure(self, event):
+        data = event.data
+        if isinstance(data, ModelCallFailureData):
+            kind = data.failure_kind.value if data.failure_kind else data.error_type or "unknown error"
+            status = f" (HTTP {data.status_code})" if data.status_code else ""
+            print(f"{self.case}: {self.model} request failed: {kind}{status}", flush=True)
 
     async def ask(self, session, prompt, *shots, timeout=120):
         attachments = [
@@ -86,12 +96,20 @@ class VisualTests(unittest.IsolatedAsyncioTestCase):
              "mimeType": "image/png", "displayName": shot.name}
             for shot in shots
         ]
-        for _ in range(2):
-            reply = await session.send_and_wait(prompt, attachments=attachments, timeout=timeout)
+        for attempt in range(2):
+            try:
+                reply = await session.send_and_wait(prompt, attachments=attachments, timeout=timeout)
+            except TimeoutError as error:
+                await asyncio.wait_for(session.abort(), timeout=10)
+                if attempt:
+                    raise TimeoutError(f"{self.case}: {self.model} timed out after retrying ({timeout}s limit)") from error
+                print(f"{self.case}: {self.model} timed out after {timeout}s. Retrying once.", flush=True)
+                await asyncio.sleep(2)
+                continue
             answer = (getattr(reply.data, "content", None) or "").strip() if reply else ""
             if answer:
                 return answer
-        self.fail("The BYOK model returned no text on both attempts")
+        self.fail("The BYOK model returned no usable text in two attempts")
 
     async def screenshot(self, checkpoint=None):
         suffix = checkpoint or ("initial" if not self.shots else "after")

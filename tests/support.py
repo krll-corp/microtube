@@ -29,6 +29,20 @@ with av.open(buffer, "w", format=sys.argv[2]) as media:
 sys.stdout.buffer.write(buffer.getvalue())
 """
 
+SEED_ACCOUNT = """
+import sys
+from contextlib import closing
+
+from main import connect, hash_password
+
+login_hash, password_hash, email = sys.argv[1:]
+with closing(connect()) as connection, connection, connection.cursor() as cursor:
+    cursor.execute(
+        "INSERT INTO users (login_hash, password_hash, email, email_verified) VALUES (%s, %s, %s, TRUE)",
+        (login_hash, hash_password(password_hash), email),
+    )
+"""
+
 
 def child_environment():
     keys = ("AI_UI_API_KEY", "NVIDIA_API_KEY", "OPENROUTER_API_KEY",
@@ -116,8 +130,13 @@ def browser_account(context):
 
 
 def account(username=None, password="ci-password"):
+    """Create a verified fixture account and sign in through the API."""
+    credentials = account_credentials(username, password)
+    email = registration_fields(credentials)["email"]
+    compose("exec", "-T", "backend-auth", "python", "-c", SEED_ACCOUNT,
+            credentials["login_hash"], credentials["password_hash"], email)
     opener = client()
-    register_account(opener, account_credentials(username, password))
+    request(opener, "auth", "/api/auth/login", data=urlencode(credentials).encode())
     return opener
 
 
